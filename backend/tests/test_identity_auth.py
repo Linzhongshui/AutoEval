@@ -79,6 +79,27 @@ def test_production_identity_config():
             github_client_id="gid",
             github_client_secret="gsec",
             oauth_redirect_base="https://api.example.com",
+            frontend_origin="http://app.example.com",
+            superadmin_accounts=["gitcode:1"],
+        )  # 前端源为纯 HTTP：Secure Cookie 无法携带，登录回调必然失败
+    with pytest.raises(ValueError):
+        _settings(
+            environment="production",
+            auth_mode="oauth",
+            oauth_enabled_providers=["gitcode"],
+            github_client_id="gid",
+            github_client_secret="gsec",
+            oauth_redirect_base="https://api.example.com",
+            frontend_origin="https://app.example.com",
+            superadmin_accounts=["gitcode:1"],
+        )  # 只配置 GitHub 凭据但仅启用 GitCode：登录入口过滤后无可用方式
+    with pytest.raises(ValueError):
+        _settings(
+            environment="production",
+            auth_mode="oauth",
+            github_client_id="gid",
+            github_client_secret="gsec",
+            oauth_redirect_base="https://api.example.com",
             frontend_origin="https://app.example.com",
         )  # 无任何引导白名单：生产环境不允许建成无特权账号的平台
     configured = _settings(
@@ -91,6 +112,17 @@ def test_production_identity_config():
         superadmin_accounts=["gitcode:1"],
     )
     assert configured.auth_mode == "oauth"
+    gitcode_only = _settings(
+        environment="production",
+        auth_mode="oauth",
+        oauth_enabled_providers=["gitcode"],
+        gitcode_client_id="cid",
+        gitcode_client_secret="csec",
+        oauth_redirect_base="https://api.example.com",
+        frontend_origin="https://app.example.com",
+        superadmin_accounts=["gitcode:1"],
+    )
+    assert gitcode_only.auth_mode == "oauth"
 
 
 def test_github_authorize_url():

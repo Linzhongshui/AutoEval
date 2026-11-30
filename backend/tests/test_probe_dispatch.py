@@ -21,6 +21,9 @@ async def test_unavailable_probe_consumer_does_not_enqueue(monkeypatch):
         app.router.lifespan_context(app),
         httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://test") as client,
     ):
+        # 本用例聚焦路由层行为：无数据库时启动配置加载失败会触发预算入口失败关闭，
+        # 显式标记配置已就绪，让请求到达探测路由本身
+        app.state.platform_config_ready = True
         result = await client.post(
             "/api/autoeval/v1/planning/probes",
             json={

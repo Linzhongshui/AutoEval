@@ -2,6 +2,7 @@
 
 import os
 import uuid as uuid_lib
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 
 import httpx
@@ -21,6 +22,14 @@ from autoeval.infrastructure.platform_config import (
 DATABASE_URL = "postgresql+asyncpg://autoeval:autoeval-dev-pw@127.0.0.1:5432/autoeval"
 INFRA_ONLY = pytest.mark.skipif(
     os.getenv("AE_INFRA_TEST") != "1", reason="Requires real PostgreSQL"
+)
+# 会改写 platform_config 的专项必须连接独立测试库，避免清空共享开发库的
+# 预算/跟进/Langfuse 配置。未配置 AE_INFRA_DATABASE_URL 时直接跳过；
+# 使用前需先建库并执行 alembic upgrade head（见 docs/pr-review-resolve-isolated-config-test.md）。
+ISOLATED_DB_URL = os.getenv("AE_INFRA_DATABASE_URL")
+ISOLATED_ONLY = pytest.mark.skipif(
+    os.getenv("AE_INFRA_TEST") != "1" or not ISOLATED_DB_URL,
+    reason="Requires real PostgreSQL and AE_INFRA_DATABASE_URL (isolated test database)",
 )
 
 
@@ -51,6 +60,45 @@ async def test_admin_endpoints_require_session_without_cookie():
     assert users.status_code == 401
     assert config.status_code == 401
     assert patch.status_code == 401
+
+
+async def test_budget_entrypoints_fail_closed_until_config_ready(tmp_path):
+    """平台配置未加载完成时，依赖预算判断的执行入口一律 503（失败关闭）；
+    加载完成后恢复常规预算判断（开启预算时直接执行入口 409）。"""
+    settings = _settings(auth_mode="local", oauth_enabled_providers=[])
+    app = create_app(settings)
+    app.state.settings = settings
+    app.state.platform_config_ready = False
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        blocked_runs = await client.post("/api/autoeval/v1/runs", json={})
+        blocked_probes = await client.post("/api/autoeval/v1/planning/probes", json={})
+    assert blocked_runs.status_code == 503
+    assert blocked_probes.status_code == 503
+    app.state.platform_config_ready = True
+    settings.enforce_task_budget = True
+    settings.billing_execution_config = tmp_path / "budget.json"
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        active = await client.post("/api/autoeval/v1/runs", json={})
+    assert active.status_code == 409
+
+
+async def test_load_config_overlay_failure_returns_false():
+    """数据库不可达时 load_config_overlay 返回 False（调用方据此重试/失败关闭）。"""
+
+    class BrokenSessions:
+        def __call__(self):
+            @asynccontextmanager
+            async def broken():
+                raise OSError("db down")
+                yield
+
+            return broken()
+
+    assert await load_config_overlay(BrokenSessions(), _settings()) is False
 
 
 @INFRA_ONLY
@@ -105,11 +153,13 @@ async def test_admin_users_list_search_and_pagination_live():
         await engine.dispose()
 
 
-@INFRA_ONLY
+@ISOLATED_ONLY
 async def test_role_changes_require_superadmin_live():
     """角色变更收归超管：管理员不能提拔/降级任何人、不能停用管理员；
     超管可任免三角色；最后一位有效超管受保护；降级即时生效（旧会话 403）。"""
-    settings = _settings(auth_mode="oauth", oauth_enabled_providers=[], database_url=DATABASE_URL)
+    settings = _settings(
+        auth_mode="oauth", oauth_enabled_providers=[], database_url=ISOLATED_DB_URL
+    )
     app = _make_app(settings)
     engine, sessions = create_database(settings)
     superadmin, sup_session = await _make_user(
@@ -120,7 +170,8 @@ async def test_role_changes_require_superadmin_live():
     )
     admin_b, admin_b_session = await _make_user(sessions, "admin")
     regular, _ = await _make_user(sessions, "regular")
-    # 开发库中已有真实超管：临时降为 admin，保证"最后一位超管"场景可复现
+    # 本用例在隔离测试库运行：开发库的真实超管不受任何影响。
+    # 仅当隔离库残留此前中断运行留下的超管时才临时降级，保证"最后一位超管"场景可复现。
     displaced = await _demote_superadmins_except(sessions, [superadmin.id])
     try:
         # —— 管理员矩阵：不可改角色、不可停用管理员，可停用/恢复普通用户 ——
@@ -298,12 +349,23 @@ async def test_admin_suspend_revokes_sessions_and_restore_live():
         await engine.dispose()
 
 
-@INFRA_ONLY
+@ISOLATED_ONLY
 async def test_admin_config_read_write_and_startup_overlay_live():
-    settings = _settings(auth_mode="oauth", oauth_enabled_providers=[], database_url=DATABASE_URL)
+    # 本用例会改写 platform_config：只在独立测试库（AE_INFRA_DATABASE_URL）上运行，
+    # 绝不触碰共享开发库的预算、跟进与 Langfuse 配置。
+    settings = _settings(
+        auth_mode="oauth", oauth_enabled_providers=[], database_url=ISOLATED_DB_URL
+    )
     app = _make_app(settings)
     engine, sessions = create_database(settings)
     admin, admin_session = await _make_user(sessions, "admin")
+    # 快照既有平台配置，结束后精确还原：独立库上是第二道防线，
+    # 防止 AE_INFRA_DATABASE_URL 误指向共享库时丢失配置。
+    async with sessions() as session:
+        snapshot = {
+            row.key: {"value": row.value, "updated_by": row.updated_by}
+            for row in (await session.scalars(select(PlatformConfig))).all()
+        }
     try:
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app),
@@ -331,6 +393,10 @@ async def test_admin_config_read_write_and_startup_overlay_live():
             assert body["enforce_task_budget"] is True
             assert body["evaluation_follow_up_enabled"] is True
             assert body["langfuse_browser_url"] == "http://langfuse.example"
+            # GET/PUT 返回同一配置视图：预算执行文件路径一并返回，
+            # 避免前端用 PUT 响应整体替换视图后把已有文件显示成“未配置”
+            assert "billing_execution_config" in body
+            assert body["billing_execution_config"] is None
             # 运行时生效：settings 实例被直接更新（预算中间件在同一对象上读取）
             assert settings.enforce_task_budget is True
             assert settings.evaluation_follow_up_enabled is True
@@ -352,7 +418,9 @@ async def test_admin_config_read_write_and_startup_overlay_live():
             )
             assert removed_key.status_code == 422
         # 模拟重启：新进程用全新 Settings 启动时从库里重新叠加
-        fresh = _settings(auth_mode="oauth", oauth_enabled_providers=[], database_url=DATABASE_URL)
+        fresh = _settings(
+            auth_mode="oauth", oauth_enabled_providers=[], database_url=ISOLATED_DB_URL
+        )
         await load_config_overlay(sessions, fresh)
         assert fresh.enforce_task_budget is True
         assert fresh.evaluation_follow_up_enabled is True
@@ -372,8 +440,28 @@ async def test_admin_config_read_write_and_startup_overlay_live():
         assert ours, "配置更新必须写入 audit_event"
         assert ours[0].details["updates"]["enforce_task_budget"] is True
     finally:
+        # 精确还原：快照内的键恢复原值与操作者，测试期间新建的键删除，
+        # 未触碰的键保持原样。断言失败同样走这里；独立库上保持干净，
+        # 即使 URL 误指向共享库也不会丢失配置。
         async with sessions() as session:
-            await session.execute(delete(PlatformConfig))
+            current = {
+                row.key: row for row in (await session.scalars(select(PlatformConfig))).all()
+            }
+            for key, original in snapshot.items():
+                if key in current:
+                    current[key].value = original["value"]
+                    current[key].updated_by = original["updated_by"]
+                else:
+                    session.add(
+                        PlatformConfig(
+                            key=key,
+                            value=original["value"],
+                            updated_by=original["updated_by"],
+                        )
+                    )
+            for key, row in current.items():
+                if key not in snapshot:
+                    await session.delete(row)
             await session.commit()
         await _cleanup_user(sessions, admin.id)
         await engine.dispose()
@@ -385,7 +473,7 @@ async def test_production_maintenance_endpoints_stay_guarded_live():
     settings = _settings(
         environment="production",
         auth_mode="oauth",
-        oauth_enabled_providers=[],
+        oauth_enabled_providers=["github"],
         github_client_id="gid",
         github_client_secret="gsec",
         oauth_redirect_base="https://api.example.com",
@@ -457,8 +545,11 @@ async def _cleanup_user(sessions, user_id):
 
 
 async def _demote_superadmins_except(sessions, keep_ids):
-    """临时把其余有效超管降为管理员（直改数据库，绕过接口守卫），
-    返回被降级的超管 id 列表，便于复现"最后一位超管"场景。"""
+    """临时把其余有效超管降为管理员（直改数据库，绕过接口守卫）。
+
+    仅供隔离测试库使用：只可能触碰到此前中断运行残留的测试账号，
+    绝不涉及共享开发库的真实超管。
+    """
     async with sessions() as session:
         rows = (
             (

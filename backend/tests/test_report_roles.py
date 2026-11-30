@@ -5,24 +5,37 @@
 必须返回 403 且审核状态保持原值。
 """
 
+import asyncio
+import hashlib
+import json
 import os
 import uuid as uuid_lib
 from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
+from botocore.exceptions import BotoCoreError, ClientError
 from sqlalchemy import delete, select
 
+from autoeval.catalog.datasets import storage, write_manifest
 from autoeval.entrypoints.api import create_app
 from autoeval.evaluation.models import EvaluationReport
 from autoeval.identity.models import PlatformUser, UserSession
 from autoeval.infrastructure.config import Settings
 from autoeval.infrastructure.db import create_database
-from autoeval.infrastructure.models import EvaluationRun
+from autoeval.infrastructure.models import EvaluationRun, RunSnapshot
 
 DATABASE_URL = "postgresql+asyncpg://autoeval:autoeval-dev-pw@127.0.0.1:5432/autoeval"
 INFRA_ONLY = pytest.mark.skipif(
     os.getenv("AE_INFRA_TEST") != "1", reason="Requires real PostgreSQL"
+)
+# 审核专项会写入报告/审计（audit_event 数据库级不可变，无法清理），
+# 必须连接独立测试库，避免在共享开发库留下测试数据。未配置
+# AE_INFRA_DATABASE_URL 时直接跳过。
+ISOLATED_DB_URL = os.getenv("AE_INFRA_DATABASE_URL")
+ISOLATED_ONLY = pytest.mark.skipif(
+    os.getenv("AE_INFRA_TEST") != "1" or not ISOLATED_DB_URL,
+    reason="Requires real PostgreSQL and AE_INFRA_DATABASE_URL (isolated test database)",
 )
 
 
@@ -67,6 +80,82 @@ async def _cleanup_user(sessions, user_id):
         await session.execute(delete(UserSession).where(UserSession.user_id == user_id))
         await session.execute(delete(PlatformUser).where(PlatformUser.id == user_id))
         await session.commit()
+
+
+async def _make_report_with_evidence(sessions, settings) -> EvaluationReport:
+    """为审核专项创建专用 run/snapshot/report 与 S3 证据。
+
+    不选取开发库中的真实待审报告：approve/revoke 只作用于本用例自己的数据，
+    对象存储不可用时直接跳过（不会退回到真实报告）。
+    """
+    run_id = uuid_lib.uuid4()
+    snapshot_sha = hashlib.sha256(b"{}").hexdigest()
+    body = {
+        "schema_version": "gpqa-report.v1",
+        "run_id": str(run_id),
+        "snapshot_sha256": snapshot_sha,
+        "execution_origin": "real",
+        "summary": {},
+        "validity": "complete",
+    }
+    raw = json.dumps(body)
+    object_key = f"test/report-roles/{uuid_lib.uuid4().hex}.json"
+    try:
+        await asyncio.to_thread(write_manifest, settings, object_key, raw)
+    except (ClientError, BotoCoreError):
+        pytest.skip("对象存储不可用，无法为审核专项准备专用报告证据")
+    async with sessions() as session:
+        run = EvaluationRun(
+            id=run_id,
+            trigger_scope=f"test-report-roles:{uuid_lib.uuid4().hex[:8]}",
+            idempotency_key=uuid_lib.uuid4().hex,
+            request_hash=uuid_lib.uuid4().hex,
+            state="completed",
+            run_mode="exploration",
+            created_by="test-report-roles",
+        )
+        session.add(run)
+        await session.flush()
+        session.add(
+            RunSnapshot(
+                run_id=run_id,
+                schema_version="test.v1",
+                canonical_body={},
+                sha256=snapshot_sha,
+            )
+        )
+        report = EvaluationReport(
+            run_id=run_id,
+            validity="complete",
+            snapshot_sha256=snapshot_sha,
+            summary={},
+            object_key=object_key,
+            sha256=hashlib.sha256(raw.encode("utf-8")).hexdigest(),
+            execution_origin="real",
+            review_status="pending",
+        )
+        session.add(report)
+        await session.commit()
+        return report
+
+
+async def _cleanup_report(sessions, settings, report: EvaluationReport):
+    """删除专项自建的 S3 证据、报告与快照。
+
+    audit_event 由数据库触发器强制不可变（无法删除），且其 run_id 外键为
+    RESTRICT，因此 run 行一并保留——本专项运行在隔离测试库上，残余数据
+    只落在测试库，不影响共享开发库。
+    """
+    async with sessions() as session:
+        await session.execute(delete(EvaluationReport).where(EvaluationReport.id == report.id))
+        await session.execute(delete(RunSnapshot).where(RunSnapshot.run_id == report.run_id))
+        await session.commit()
+    try:
+        client = storage(settings)
+        client.delete_object(Bucket=settings.s3_bucket, Key=report.object_key)
+        client.close()
+    except (ClientError, BotoCoreError):
+        pass
 
 
 @INFRA_ONLY
@@ -116,33 +205,20 @@ async def test_report_visibility_consistent_across_entrances_live():
         await engine.dispose()
 
 
-@INFRA_ONLY
+@ISOLATED_ONLY
 async def test_report_review_requires_admin_and_keeps_state_live():
-    """普通用户审核报告 → 403 且状态不变；管理员获准审核与撤销均生效。"""
-    settings = _settings(auth_mode="oauth", oauth_enabled_providers=[], database_url=DATABASE_URL)
+    """普通用户审核报告 → 403 且状态不变；管理员对专项自建报告的审核与撤销均生效。"""
+    settings = _settings(
+        auth_mode="oauth", oauth_enabled_providers=[], database_url=ISOLATED_DB_URL
+    )
     app = _make_app(settings)
     engine, sessions = create_database(settings)
     regular, regular_session = await _make_user(sessions, "regular")
     admin, admin_session = await _make_user(sessions, "admin")
+    report: EvaluationReport | None = None
     try:
-        async with sessions() as session:
-            candidate = (
-                await session.execute(
-                    select(EvaluationReport, EvaluationRun)
-                    .join(EvaluationRun, EvaluationRun.id == EvaluationReport.run_id)
-                    .where(
-                        EvaluationReport.review_status == "pending",
-                        EvaluationReport.execution_origin == "real",
-                        EvaluationReport.validity == "complete",
-                        EvaluationRun.state == "completed",
-                    )
-                    .order_by(EvaluationReport.created_at.desc())
-                    .limit(1)
-                )
-            ).first()
-        if candidate is None:
-            pytest.skip("开发库暂无待审核的真实完整报告")
-        report, _ = candidate
+        # 使用本用例自己的报告与证据，绝不把开发库真实待审报告改为 revoked
+        report = await _make_report_with_evidence(sessions, settings)
         # 普通用户无权审核：403，状态保持 pending
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app),
@@ -172,7 +248,7 @@ async def test_report_review_requires_admin_and_keeps_state_live():
                 json={"decision": "approve", "note": "评审验收通过"},
             )
         if approved.status_code == 409 and "verified" in str(approved.json()):
-            pytest.skip("该报告证据未通过完整性校验，管理员审核无法在当前环境生效")
+            pytest.skip("对象存储证据校验未通过，管理员审核无法在当前环境生效")
         assert approved.status_code == 200
         assert approved.json()["data"]["review_status"] == "approved"
         assert approved.json()["data"]["reviewed_by"] == f"github:{admin.login}"
@@ -188,6 +264,8 @@ async def test_report_review_requires_admin_and_keeps_state_live():
         assert revoked.status_code == 200
         assert revoked.json()["data"]["review_status"] == "revoked"
     finally:
+        if report is not None:
+            await _cleanup_report(sessions, settings, report)
         await _cleanup_user(sessions, regular.id)
         await _cleanup_user(sessions, admin.id)
         await engine.dispose()
@@ -195,7 +273,8 @@ async def test_report_review_requires_admin_and_keeps_state_live():
 
 @INFRA_ONLY
 async def test_workbench_governance_requires_admin_live():
-    """榜单条目录入/编辑/审核为治理操作：普通用户 403，管理员进入业务逻辑。"""
+    """后台条目列表/录入/编辑/审核为治理操作：普通用户 403，管理员进入业务逻辑；
+    发布榜对任意已登录用户开放。"""
     settings = _settings(auth_mode="oauth", oauth_enabled_providers=[], database_url=DATABASE_URL)
     app = _make_app(settings)
     engine, sessions = create_database(settings)
@@ -229,8 +308,13 @@ async def test_workbench_governance_requires_admin_live():
                     "source_version": "",
                 },
             )
+            # 后台条目列表（含草稿/撤回）仅管理员；发布榜对普通用户开放
+            denied_entries = await client.get("/api/autoeval/v1/data-workbench/entries")
+            published = await client.get("/api/autoeval/v1/data-workbench/published")
         assert denied_review.status_code == 403
         assert denied_create.status_code == 403
+        assert denied_entries.status_code == 403
+        assert published.status_code == 200
         # 管理员守卫通过后进入业务逻辑（随机 id → 404），而非被角色守卫拦截
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app),
@@ -241,7 +325,9 @@ async def test_workbench_governance_requires_admin_live():
                 f"/api/autoeval/v1/data-workbench/entries/{random_entry}/review",
                 json={"action": "approve", "expected_revision": 1, "reason": "尝试审核"},
             )
+            admin_entries = await client.get("/api/autoeval/v1/data-workbench/entries")
         assert admin_result.status_code == 404
+        assert admin_entries.status_code == 200
     finally:
         await _cleanup_user(sessions, regular.id)
         await _cleanup_user(sessions, admin.id)

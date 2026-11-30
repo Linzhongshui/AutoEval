@@ -1630,9 +1630,6 @@
 .restored-detail { gap: 12px; }
 
 /* 任务详情按任务、结果、数据集和样本的顺序阅读。 */
-.task-detail-page > :is(.breadcrumb, .evaluation-tasks) {
-  width: 100%; max-width: 1440px; margin-inline: auto;
-}
 .execution-detail { gap: 16px; background: white; }
 .run-heading { display: grid; gap: 8px; }
 .run-heading .detail-title { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }

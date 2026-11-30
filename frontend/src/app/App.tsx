@@ -257,7 +257,7 @@ export function App() {
           <span className="dot" /> AutoEval <small>v{version}</small>
         </div>
       </aside>
-      <main className={page.startsWith("run/") ? "main task-detail-page" : "main"}>
+      <main className="main">
         <BackendConnection onExecutorFilesEnabled={setExecutorFilesEnabled} onWorkbenchEnabled={setWorkbenchEnabled} />
         <div className="breadcrumb">
           {page.startsWith("report/") ? (

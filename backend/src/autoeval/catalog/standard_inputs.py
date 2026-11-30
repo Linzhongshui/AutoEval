@@ -2,7 +2,6 @@
 """Versioned standard inputs and non-executing adaptor configuration compilation."""
 
 import asyncio
-import copy
 import json
 import ssl
 import subprocess
@@ -56,6 +55,9 @@ from autoeval.catalog.standard_compilation import (
     merge as merge,
 )
 from autoeval.catalog.standard_compilation import (
+    read_repository_config,
+)
+from autoeval.catalog.standard_compilation import (
     reject_secrets as reject_secrets,
 )
 from autoeval.catalog.standard_compilation import (
@@ -66,7 +68,7 @@ from autoeval.catalog.standard_compilation import (
 )
 from autoeval.infrastructure.models import Base, Record
 from autoeval.reporting.data_workbench import development
-from autoeval.resources.models import TargetBinding
+from autoeval.resources.models import SSHResourceBinding, TargetBinding
 
 STANDARD_REPO = "SJTUyh/AutoEval-Standard"
 
@@ -92,6 +94,12 @@ class StandardInputCompilation(Record, Base):
     model_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("asset.id", ondelete="RESTRICT"))
     sha256: Mapped[str] = mapped_column(String(64), unique=True)
     payload: Mapped[dict] = mapped_column(JSONB)
+
+
+class CompilationDisplayName(Base):
+    __tablename__ = "compilation_display_name"
+    compilation_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("standard_input_compilation.id"), primary_key=True)
+    name: Mapped[str] = mapped_column(String(128))
 
 
 class Strict(BaseModel):
@@ -152,9 +160,12 @@ class CompileInput(Strict):
     datasets_dir: str | None = Field(default=None, max_length=1024)
     task_path: str | None = Field(default=None, max_length=1024)
     tool_root: str | None = Field(default=None, max_length=1024)
+    resource_ids: list[uuid.UUID] = Field(default_factory=list, max_length=16)
 
     @model_validator(mode="after")
     def no_credentials(self):
+        if len(set(self.resource_ids)) != len(self.resource_ids):
+            raise ValueError("Execution resources must be unique")
         reject_secrets(self.template)
         reject_secrets(self.adjustments)
         for overlay in (self.template, self.adjustments):
@@ -418,7 +429,7 @@ def input_readiness(payload, compilation=None):
         missing.append("repository_benchmark_config_missing")
     else:
         try:
-            validate_config(safe_json(startup["raw"]))
+            read_repository_config(startup)
         except ValueError:
             missing.append("repository_benchmark_config_invalid")
     blockers = (compilation or {}).get("blocking_reasons", [])
@@ -609,17 +620,27 @@ def autocomplete_template(entry):
     source = entry["files"].get("benchmark_config.json")
     if not source:
         return {}
-    template = (
-        safe_json(source["raw"])
-        if source
-        else safe_json(entry["files"]["standard_config.json"]["raw"])
-    )
-    template = copy.deepcopy(template)
+    template = read_repository_config(source)
     template["params"] = {
         key: value for key, value in template["params"].items() if key not in ENVIRONMENT
     }
     validate_config(template)
     return template
+
+
+def image_tool_root(body, settings):
+    if body.execution != "docker" or body.tool_root:
+        return body
+    from autoeval.resources.node_inventory import SharedImage, planning_config
+
+    config = planning_config(settings)
+    candidates = [config.get(str(i), {}) for i in body.resource_ids] if body.resource_ids else [
+        entry for key, entry in config.items() if key != "aisbench_runtime" and "datasets" in entry
+    ]
+    if candidates and all("datasets" in entry for entry in candidates):
+        runtime = SharedImage.model_validate(config["aisbench_runtime"])
+        return body.model_copy(update={"tool_root": runtime.tool_root})
+    return body
 
 
 @router.post("/{input_id}/autocomplete")
@@ -674,6 +695,7 @@ async def autocomplete_input(input_id: uuid.UUID, body: CompileInput, request: R
                     "input_policy": "repository",
                 }
             )
+            candidate = image_tool_root(candidate, request.app.state.settings)
             preview = compile_config(row.payload, candidate, target)
             preview.update(input_readiness(row.payload, preview))
         except ValueError as exc:
@@ -711,7 +733,14 @@ async def compile_input(input_id: uuid.UUID, body: CompileInput, request: Reques
         )
         if body.target_id and (not target_version or target_version.asset_id != body.model_id):
             raise HTTPException(422, "Target must belong to selected model")
+        if body.resource_ids:
+            bound = await session.scalars(
+                select(SSHResourceBinding.id).where(SSHResourceBinding.id.in_(body.resource_ids))
+            )
+            if set(bound) != set(body.resource_ids):
+                raise HTTPException(422, "Execution resources must be registered SSH bindings")
         try:
+            body = image_tool_root(body, request.app.state.settings)
             result = compile_config(row.payload, body, target)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc

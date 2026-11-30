@@ -1,2 +1,5 @@
-deploy/r13-harbor-entrypoint.sh text eol=lf
-deploy/r13-harbor-adaptor.sh text eol=lf
+deploy/executors/harbor/r13-harbor-entrypoint.sh text eol=lf
+deploy/executors/harbor/r13-harbor-adaptor.sh text eol=lf
+deploy/executors/harbor/egress/** text eol=lf
+deploy/executors/harbor/r13-harbor-rootless-docker.sh text eol=lf
+deploy/executors/deepswe/install-deepswe-tasks.sh text eol=lf

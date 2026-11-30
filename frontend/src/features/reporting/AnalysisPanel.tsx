@@ -1,3 +1,4 @@
+import { ReportHint } from "./ReportHint";
 import { useEffect, useState } from "react";
 import { apiGet, apiPost } from "../../shared/api";
 import { usePolling } from "../../shared/hooks/usePolling";
@@ -53,20 +54,20 @@ export function AnalysisPanel({ reportId, status, executionOrigin, onStatus }: {
     } finally { setBusy(false); }
   };
   if (executionOrigin !== "real") {
-    return <section className="analysis-panel" data-testid="analysis-status"><p>非真实执行来源，不启用智能分析；原始报告不受影响。</p></section>;
+    return <section className="analysis-panel" data-testid="analysis-status"><p>非真实执行来源，不启用智能分析。</p></section>;
   }
   const statements = (title: string, rows: Statement[], tone: string) => <section className={`analysis-section ${tone}`}><header><h4>{title}</h4><span className="badge neutral">{rows.length} 条</span></header>{rows.length ? <ol className="analysis-statements">{rows.map((row, index) => <li key={index}><p>{row.statement}</p><details className="analysis-citations"><summary>证据引用 · {row.evidence_ids.length}</summary><div>{row.evidence_ids.length ? row.evidence_ids.map((id, i) => <code key={i}>{id}</code>) : "证据不足"}</div></details></li>)}</ol> : <p className="muted">暂无内容</p>}</section>;
 
   return <section className="analysis-panel" data-testid="analysis-status">
-    <p className="muted">分析独立于测评执行。重试只重新分析已有证据，不重测、不修改原始报告；模型分析可能产生调用费用。</p>
-    {status === "not_enabled" && <p>未配置独立分析目标与资源；原始报告不受影响。</p>}
-    {status === "not_queued" && <><p>尚未启动智能分析，请点击按钮手动发起。</p><button disabled={busy} onClick={() => void queue("start")}>开始智能分析</button></>}
+    <h3>分析结果 <ReportHint label="智能分析">根据已归档的报告证据生成分析。重新分析会再次调用模型，保留原有测评结果。</ReportHint></h3>
+    {status === "not_enabled" && <p>尚未配置分析目标与资源。</p>}
+    {status === "not_queued" && <div className="analysis-action"><button disabled={busy} onClick={() => void queue("start")}>开始智能分析</button><small>可能产生模型调用费用</small></div>}
     {analysis && <div className="analysis-content">
       <p className="analysis-state">状态：{({ queued: "排队中", running: "分析中", succeeded: "分析成功", completed: "分析成功", failed: "分析失败", unresolved: "结果待查证" } as Record<string, string>)[analysis.state] || "待确认"}；重试次数：{analysis.retry_count}</p>
       {analysis.started_at && <p>开始：{new Date(analysis.started_at).toLocaleString("zh-CN")}；完成：{analysis.finished_at ? new Date(analysis.finished_at).toLocaleString("zh-CN") : "尚未完成"}</p>}
       {analysis.error_code && <p className="analysis-error" role="alert">错误类别：{analysis.error_code}</p>}
       {analysis.state === "unresolved" && <p className="analysis-unresolved" role="alert">上次调用结果待查证，可手动重新分析；原调用可能已产生费用。</p>}
-      {["failed", "unresolved"].includes(analysis.state) && <button disabled={busy} onClick={() => void queue("retry")}>重新分析</button>}
+      {["failed", "unresolved"].includes(analysis.state) && <div className="analysis-action"><button disabled={busy} onClick={() => void queue("retry")}>重新分析</button><small>可能产生模型调用费用</small></div>}
       {analysis.result?.analysis && <div data-testid="analysis-result">
         <section className="analysis-summary"><h4>分析摘要</h4><p>{analysis.result.analysis.summary}</p></section><div className="analysis-result-grid">
         {statements("报告事实", analysis.result.analysis.facts, "facts")}

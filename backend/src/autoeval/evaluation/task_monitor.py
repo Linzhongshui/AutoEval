@@ -61,6 +61,12 @@ def safe_text(value, limit=64):
     return value[:limit] if isinstance(value, str) else None
 
 
+def safe_number(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return value if value >= 0 else None
+
+
 def safe_online_badcase(value):
     """Archive bounded online badcase counters; never free-form model text."""
     if not isinstance(value, dict):
@@ -70,7 +76,10 @@ def safe_online_badcase(value):
     for row in (rows[:20] if isinstance(rows, list) else []):
         if not isinstance(row, dict):
             continue
-        detail = {"case_id": safe_text(row.get("case_id"))}
+        detail = {
+            "case_id": safe_text(row.get("case_id")),
+            "native_case_id": safe_text(row.get("native_case_id")),
+        }
         for key in ONLINE_BADCASE_DETAIL_FIELDS:
             item = row.get(key)
             if key in {"aborted", "max_out_len_hit"}:
@@ -81,7 +90,10 @@ def safe_online_badcase(value):
     result = {"enabled": True}
     for key in ONLINE_BADCASE_COUNTERS:
         item = value.get(key)
-        result[key] = item if type(item) is int and item >= 0 else None
+        result[key] = safe_number(item) if key == "wasted_ms" else (
+            item if type(item) is int and item >= 0 else None
+        )
+    result["wasted_ms_samples"] = safe_number(value.get("wasted_ms_samples"))
     result["details"] = details
     if value.get("collection_error") == "online_badcase_observation_failed":
         result["collection_error"] = "online_badcase_observation_failed"
@@ -143,6 +155,12 @@ class MonitorSnapshot(Record, Base):
     __table_args__ = (UniqueConstraint("binding_id", "sha256"),)
 
 
+def observation_expired(source, stamp, now):
+    # SSH status and Harbor file scans together can exceed ten seconds per cycle.
+    max_age = 45 if source == "harbor_result_files" else 10
+    return (now - stamp).total_seconds() > max_age
+
+
 def normalize(task, identity, source, observed_at, *, snapshot_kind="live"):
     stamp = datetime.fromisoformat(observed_at)
     if stamp.utcoffset() is None:
@@ -153,6 +171,7 @@ def normalize(task, identity, source, observed_at, *, snapshot_kind="live"):
         "harbor_monitor",
         "aisbench_native_predictions",
         "executor_lifecycle",
+        "aisbench_performance",
         "harbor_result_files",
     } or snapshot_kind not in {
         "live",
@@ -208,7 +227,7 @@ def normalize(task, identity, source, observed_at, *, snapshot_kind="live"):
         else task.get("start_time"),
         "time_cost": task.get("time_cost"),
         "observed_at": observed_at,
-        "stale": snapshot_kind != "final" and (datetime.now(UTC) - stamp).total_seconds() > 10,
+        "stale": snapshot_kind != "final" and observation_expired(source, stamp, datetime.now(UTC)),
         "snapshot_kind": snapshot_kind,
         "collection_status": "available",
         "harbor": harbor if source == "harbor_monitor" else None,
@@ -270,9 +289,43 @@ def freshness(projection, now=None):
     result["stale"] = (
         result.get("snapshot_kind") != "final"
         and result.get("collection_status") != "waiting_tool"
-        and ((now or datetime.now(UTC)) - stamp).total_seconds() > 10
+        and observation_expired(result.get("source"), stamp, now or datetime.now(UTC))
     )
     return result
+
+
+def accept_observation(latest, observation):
+    if not latest:
+        return True
+    if latest["snapshot_kind"] == "final":
+        return False
+
+    # A local lifecycle heartbeat and a remote Harbor scan use different clocks.
+    # Under the binding lock, prefer sample evidence over a live placeholder.
+    def placeholder(row):
+        return (
+            row["source"] == "executor_lifecycle"
+            and row["snapshot_kind"] == "live"
+            and row.get("finish_count") is None
+        )
+
+    def counted_scan(row):
+        done, total = row.get("finish_count"), row.get("total_count")
+        return (
+            row["source"] == "harbor_result_files"
+            and done is not None
+            and total is not None
+            and 0 <= done <= total
+            and total > 0
+        )
+
+    if placeholder(latest) and counted_scan(observation):
+        return True
+    if counted_scan(latest) and placeholder(observation):
+        return False
+    return datetime.fromisoformat(observation["observed_at"]) >= datetime.fromisoformat(
+        latest["observed_at"]
+    )
 
 
 async def save_observation(sessions, settings, binding_id, task, source, observed_at, kind="live"):
@@ -283,11 +336,7 @@ async def save_observation(sessions, settings, binding_id, task, source, observe
         if binding is None:
             raise ValueError("Monitor binding missing")
         projection = normalize(task, binding.identity, source, observed_at, snapshot_kind=kind)
-        if binding.latest and (
-            binding.latest["snapshot_kind"] == "final"
-            or datetime.fromisoformat(projection["observed_at"])
-            < datetime.fromisoformat(binding.latest["observed_at"])
-        ):
+        if not accept_observation(binding.latest, projection):
             return binding.latest
         # Persist changes/terminal evidence, not a full JSON row every poll.
         changed = not binding.latest or any(

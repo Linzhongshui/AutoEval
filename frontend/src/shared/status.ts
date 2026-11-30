@@ -78,6 +78,14 @@ export const evidenceStatus = (value: string): StatusView => {
   return { label: value, tone: "neutral" };
 };
 
+export const validityLabels: Record<string, string> = {
+  complete: "所选清单完整",
+  partial: "部分有效",
+  failed: "执行失败",
+  failed_summary: "执行失败摘要",
+  invalid: "评分无效",
+};
+
 const REPORT_VALIDITY: Record<string, string> = {
   complete: "完整",
   partial: "部分完成",

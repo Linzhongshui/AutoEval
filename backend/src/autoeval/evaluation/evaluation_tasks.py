@@ -12,6 +12,7 @@ from autoeval.evaluation.models import EvaluationReport, ExecutionRound, Executi
 from autoeval.evaluation.orchestration import child_view
 from autoeval.evaluation.resume_preview import preview_scope
 from autoeval.evaluation.resume_submission import submit_follow_up
+from autoeval.evaluation.sample_progress import planned_sample_count, with_terminal_progress
 from autoeval.evaluation.service import (
     evaluation_retry_cleanup,
     evaluation_run_detail,
@@ -28,7 +29,7 @@ from autoeval.infrastructure.responses import (
     TaskListEnvelope,
     envelope,
 )
-from autoeval.planning.schemas import PlanInput, ResourceRef, TaskInput
+from autoeval.planning.schemas import PerformanceTask, PlanInput, ResourceRef, TaskInput
 
 
 class TaskSelection(TaskInput):
@@ -51,7 +52,7 @@ class SubmitTask(ResourceRef):
 
     target_id: uuid.UUID
     tasks: list[TaskSelection] = Field(min_length=1, max_length=4)
-    dataset_concurrency: int = Field(default=1, ge=1)
+    dataset_concurrency: int = Field(default=1, ge=1, le=4)
 
     @model_validator(mode="after")
     def unique_selection(self):
@@ -80,11 +81,13 @@ class TaskListItem(BaseModel):
     remote_model: str | None
     resource_kind: str | None
     datasets: list[str]
+    sample_count: int | None = Field(ge=0, description="任务冻结清单中的计划样本总数")
     follow_up_enabled: bool = False
 
 
 router = APIRouter(prefix="/api/autoeval/v1/evaluation-tasks", tags=["evaluation tasks"])
 SCOPES = ["local-operator:evaluation", "local-operator:orchestration"]
+READ_SCOPES = [*SCOPES, "local-operator:unified-fixture"]
 
 
 class FollowUpConfirmation(BaseModel):
@@ -93,9 +96,31 @@ class FollowUpConfirmation(BaseModel):
     scope_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
 
 
-class CaseRetryConfirmation(FollowUpConfirmation):
+class CaseTarget(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     dataset_key: str = Field(min_length=1, max_length=128)
     sample_id: str = Field(min_length=1, max_length=256)
+
+
+class CaseRetryConfirmation(FollowUpConfirmation, CaseTarget):
+    pass
+
+
+class BatchCaseSelection(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    cases: list[CaseTarget] = Field(min_length=1)
+
+    def canonical_target(self):
+        identities = sorted({(case.dataset_key, case.sample_id) for case in self.cases})
+        return {
+            "cases": [
+                {"dataset_key": dataset, "sample_id": sample} for dataset, sample in identities
+            ]
+        }
+
+
+class BatchCaseConfirmation(FollowUpConfirmation, BatchCaseSelection):
+    pass
 
 
 class FollowUpSample(BaseModel):
@@ -125,6 +150,14 @@ class FollowUpAccepted(BaseModel):
     target: dict[str, str]
 
 
+class BatchCasePreview(FollowUpPreview):
+    target: BatchCaseSelection
+
+
+class BatchCaseAccepted(FollowUpAccepted):
+    target: BatchCaseSelection
+
+
 async def follow_up_preview(run_id, request, operation, target):
     async with request.app.state.sessions() as session:
         run = await session.get(EvaluationRun, run_id)
@@ -146,6 +179,21 @@ async def case_retry_preview(
 ):
     target = {"dataset_key": dataset_key, "sample_id": sample_id}
     return await follow_up_preview(run_id, request, "case_retry", target)
+
+
+@router.post("/{run_id}/batch-case-retry-preview", response_model=Envelope[BatchCasePreview])
+async def batch_case_preview(run_id: uuid.UUID, request: Request, body: BatchCaseSelection):
+    return await follow_up_preview(run_id, request, "case_retry", body.canonical_target())
+
+
+@router.post("/{run_id}/batch-case-retry", status_code=202, response_model=Envelope[BatchCaseAccepted])
+async def batch_retry_cases(
+    run_id: uuid.UUID, request: Request, body: BatchCaseConfirmation,
+    idempotency_key: str = Header(min_length=1, max_length=256),
+):
+    return await confirm_follow_up(
+        run_id, request, body, idempotency_key, "case_retry", body.canonical_target()
+    )
 
 
 async def confirm_follow_up(run_id, request, body, key, operation, target):
@@ -197,10 +245,10 @@ async def retry_case(
 
 @router.post("", status_code=202, response_model=Envelope[SubmittedRun])
 async def submit(
-    body: SubmitTask, request: Request, idempotency_key: str = Header(min_length=1, max_length=256)
+    body: SubmitTask | PerformanceTask, request: Request, idempotency_key: str = Header(min_length=1, max_length=256)
 ):
     # No Planner job/plan ID is accepted. Final parameters are validated and frozen normally.
-    inputs = PlanInput(**body.model_dump(), recommend=False)
+    inputs = body if isinstance(body, PerformanceTask) else PlanInput(**body.model_dump(), recommend=False)
     data = await submit_planned_run(
         request.app.state.sessions,
         request.app.state.settings,
@@ -224,7 +272,7 @@ async def list_tasks(
     if offset < 0 or not 1 <= limit <= 200:
         raise HTTPException(422, "Invalid pagination")
     body = RunSnapshot.canonical_body
-    conditions = [EvaluationRun.trigger_scope.in_(SCOPES)]
+    conditions = [EvaluationRun.trigger_scope.in_(READ_SCOPES if include_test else SCOPES)]
     if not include_test:
         conditions += [
             func.coalesce(body["execution_origin"].astext, "unverified") == "real",
@@ -298,8 +346,10 @@ async def list_tasks(
                         "report_id": str(report_id) if report_id else None,
                         "remote_model": s.canonical_body.get("remote_model"),
                         "resource_kind": s.canonical_body.get("resource_kind"),
+                        "sample_count": planned_sample_count(s.canonical_body),
                         "follow_up_enabled": (
                             s.schema_version == "planned-run.v1"
+                            and not s.canonical_body.get("inputs", {}).get("performance")
                             and bool(s.canonical_body.get("inputs", {}).get("tasks"))
                             and getattr(
                                 request.app.state.settings, "evaluation_follow_up_enabled", False
@@ -325,7 +375,7 @@ async def task_detail(run_id: uuid.UUID, request: Request):
     sessions = request.app.state.sessions
     async with sessions() as session:
         row = await session.get(EvaluationRun, run_id)
-        if not row or row.trigger_scope not in SCOPES:
+        if not row or row.trigger_scope not in READ_SCOPES:
             raise HTTPException(404, "Evaluation task not found")
         scope = row.trigger_scope
     data = await evaluation_run_detail(sessions, request.app.state.settings, run_id)
@@ -340,7 +390,10 @@ async def task_detail(run_id: uuid.UUID, request: Request):
         async with sessions() as session:
             frozen = await session.scalar(select(RunSnapshot).where(RunSnapshot.run_id == run_id))
             tasks = frozen.canonical_body.get("inputs", {}).get("tasks", [])
-            await project_follow_up_detail(session, run_id, data, tasks)
+            if frozen.canonical_body.get("task_type") == "performance":
+                data["follow_up_enabled"] = False
+            else:
+                await project_follow_up_detail(session, run_id, data, tasks)
             data["snapshot"]["dataset_configurations"] = [
                 {
                     **{
@@ -411,7 +464,7 @@ async def project_follow_up_detail(session, run_id, data, tasks):
             continue
         if name in summaries:
             summary = summaries[name]
-            dataset["summary"] = summary
+            dataset["summary"] = with_terminal_progress(summary, len(task["samples"]))
             dataset["state"] = (
                 "succeeded"
                 if summary["validity"] == "complete"
@@ -519,7 +572,7 @@ async def task_report(run_id: uuid.UUID, request: Request):
     sessions = request.app.state.sessions
     async with sessions() as session:
         row = await session.get(EvaluationRun, run_id)
-        if not row or row.trigger_scope not in SCOPES:
+        if not row or row.trigger_scope not in READ_SCOPES:
             raise HTTPException(404, "Evaluation task not found")
         formal = await session.scalar(
             select(EvaluationReport).where(

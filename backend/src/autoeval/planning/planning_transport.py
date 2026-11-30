@@ -12,10 +12,13 @@ import stat
 import uuid
 from pathlib import Path, PurePosixPath
 
+from autoeval.planning.debug_storage import ROOT as ARTIFACT_ROOT
+from autoeval.planning.debug_storage import storage_preflight, verify_store
 from autoeval.resources import ResourceBinding
 from autoeval.resources.docker_executor import DockerExecutor
 from autoeval.resources.models import SSHResourceBinding
-from autoeval.resources.ssh_executor import SSHExecutor
+from autoeval.resources.node_inventory import planning_config, shared_node
+from autoeval.resources.ssh_executor import DockerBindSourceMissing, SSHExecutor
 from autoeval.resources.ssh_resources import connection_for
 from autoeval_runtime.planning_runtime import validate_spec
 
@@ -43,6 +46,9 @@ def runtime_files():
     )
     return {
         "planning_runtime.py": RUNTIME.read_bytes(),
+        "debug_files.py": RUNTIME.with_name("debug_files.py").read_bytes(),
+        "performance_model.py": RUNTIME.with_name("performance_model.py").read_bytes(),
+        "performance_adapter.py": RUNTIME.with_name("performance_adapter.py").read_bytes(),
         "planner-package.json": (
             RUNTIME.parents[2] / "tool-locks" / "planner-package.json"
         ).read_bytes(),
@@ -56,11 +62,10 @@ def runtime_files():
 
 async def read_container_progress(adapter, job):
     key = str(uuid.UUID(job.submission_key))
-    root = (
-        await adapter.job_root(key)
-        if isinstance(adapter, PlanningRemoteContainer)
-        else "/work/autoeval-jobs"
-    )
+    if isinstance(adapter, PlanningRemoteContainer):
+        root = await adapter.job_root(key)
+    else:
+        root = ARTIFACT_ROOT if getattr(adapter, "debug_storage", None) else "/work/autoeval-jobs"
     script = "import pathlib,sys,json;p=pathlib.Path(sys.argv[1]);assert not p.is_symlink();print(p.read_text() if p.is_file() else '{}')"
     raw = await asyncio.to_thread(
         adapter.command,
@@ -75,19 +80,45 @@ async def read_container_progress(adapter, job):
     )
     value = json.loads(raw)
     if value.get("stage") == "tool_running" and not value.get("source"):
-        script = """import json,sys
+        script = """import json, sys
 from pathlib import Path
-from datetime import datetime,timezone
-root=Path(sys.argv[1]);done=set()
-spec=json.loads((root/'spec.json').read_text())
-if spec.get('compilation',{}).get('config',{}).get('subcommand')!='harbor_agent':
- print((root/'progress.json').read_text());raise SystemExit(0)
-for p in (root/'output').rglob('result.json'):
- if p.is_symlink() or not p.resolve().is_relative_to(root.resolve()) or p.stat().st_size>2097152:continue
- try:d=json.loads(p.read_text())
- except (ValueError,OSError,UnicodeError):continue
- if isinstance(d,dict) and 'agent_execution' in d and 'verifier_result' in d and d.get('finished_at'):done.add(str(p.parent))
-print(json.dumps({'job_id':root.name,'source':'harbor_result_files','finish_count':len(done),'observed_at':datetime.now(timezone.utc).isoformat(),'snapshot_kind':'live'}))
+from datetime import datetime, timezone
+
+root = Path(sys.argv[1])
+spec = json.loads((root / 'spec.json').read_text())
+if spec.get('compilation', {}).get('config', {}).get('subcommand') != 'harbor_agent':
+    print((root / 'progress.json').read_text())
+    raise SystemExit(0)
+
+contract = spec.get('harbor_dispatch_contract') or {}
+expected = set(contract.get('case_ids', []))
+aliases = contract.get('aliases', {})
+done = set()
+for path in (root / 'output').rglob('result.json'):
+    if path.is_symlink() or not path.resolve().is_relative_to(root.resolve()):
+        continue
+    try:
+        if not path.is_file() or path.stat().st_size > 2097152:
+            continue
+        result = json.loads(path.read_bytes())
+    except (ValueError, OSError):
+        continue
+    if not isinstance(result, dict) or not result.get('finished_at'):
+        continue
+    if 'agent_execution' not in result or 'verifier_result' not in result:
+        continue
+    name = result.get('task_name')
+    if not isinstance(name, str) or not name:
+        continue
+    case_id = aliases.get(name, name)
+    if not expected or case_id in expected:
+        done.add(case_id)
+
+print(json.dumps({
+    'job_id': root.name, 'source': 'harbor_result_files',
+    'finish_count': len(done), 'total_count': len(expected) or None,
+    'observed_at': datetime.now(timezone.utc).isoformat(), 'snapshot_kind': 'live',
+}))
 """
         extra = await asyncio.to_thread(
             adapter.command,
@@ -99,7 +130,16 @@ print(json.dumps({'job_id':root.name,'source':'harbor_result_files','finish_coun
     return value
 
 
-class PlanningRemoteContainer(DockerExecutor):
+class ArtifactExecutor(DockerExecutor):
+    debug_storage = None
+
+    async def submit(self, spec, submission_key):
+        if self.debug_storage:
+            await asyncio.to_thread(verify_store, self, self.debug_storage)
+        return await super().submit(spec, submission_key)
+
+
+class PlanningRemoteContainer(ArtifactExecutor):
     """Docker lifecycle runs over pinned SSH; no host Planner execution or SFTP ambiguity."""
 
     def __init__(self, connection, container_id, image_id, runtime_root=None):
@@ -145,6 +185,11 @@ class PlanningRemoteContainer(DockerExecutor):
                     *self.container_environment(self.remote_dir + "/jobs"),
                     *arguments[index:],
                 ]
+            if arguments[-1] == "preflight" and payload and any(
+                t.get("accuracy_mounts") or t.get("harbor_revision") or t.get("compilation", {}).get("config", {}).get("subcommand") in {"agentx", "llm_perf"}
+                for t in (json.loads(payload) or [])
+            ):
+                return self.control.command(client, ["docker", *arguments], payload, timeout=300)
             return self.control.command(client, ["docker", *arguments], payload)
 
     async def validate(self, spec):
@@ -175,6 +220,8 @@ class PlanningRemoteContainer(DockerExecutor):
             raise ValueError("Runtime readback mismatch")
 
     async def job_root(self, submission_key):
+        if getattr(self, "debug_storage", None):
+            return ARTIFACT_ROOT
         key = str(uuid.UUID(submission_key))
         runtime_root = str(PurePosixPath(self.remote_dir).parent)
         script = """import json, pathlib, re, sys
@@ -267,6 +314,34 @@ print(json.dumps({'content': raw.decode('utf-8', errors='replace'), 'truncated':
              "python3", self.remote_dir + "/job_runtime.py", "collect", key],
         )
 
+    async def performance_result(self, job, kind):
+        key = str(uuid.UUID(job.submission_key))
+        root = await self.job_root(key)
+        output = f"{root}/{key}/output"
+        parsed = await self._read_staged_json(key, [
+            "docker", "exec", self.container_id, "python3", self.remote_dir + "/performance_adapter.py", output, kind
+        ])
+        return output, parsed
+
+    def copy_performance_file(self, output, name, destination):
+        relative = PurePosixPath(name)
+        if relative.is_absolute() or ".." in relative.parts or "performances" not in relative.parts:
+            raise ValueError("Invalid performance evidence path")
+        # Verify the resolved path in the container before streaming the file over SSH.
+        script = (
+            "import pathlib,sys,shutil; root=pathlib.Path(sys.argv[1]).resolve(); "
+            "p=(root/sys.argv[2]).resolve(strict=True); "
+            "sys.exit(1) if not p.is_relative_to(root) or not p.is_file() else None; "
+            "shutil.copyfileobj(p.open('rb'),sys.stdout.buffer)"
+        )
+        args = ["docker", "exec", self.container_id, "python3", "-c", script, output, name]
+        with self.control.connect() as client:
+            _, source, _ = client.exec_command(shlex.join(args))
+            while chunk := source.read(1024 * 1024):
+                destination.write(chunk)
+            if source.channel.recv_exit_status() != 0:
+                raise OSError("SSH performance artifact read failed")
+
     async def _read_staged_json(self, key, arguments):
         import uuid
 
@@ -298,10 +373,10 @@ print(json.dumps({'content': raw.decode('utf-8', errors='replace'), 'truncated':
 
         return await asyncio.to_thread(read)
 
-    async def preflight(self, tasks=None):
+    async def preflight(self, tasks=None, *, retained_storage=True):
         await self.validate({"kind": "framework_smoke", "duration_seconds": 0})
         await self.install_runtime()
-        return json.loads(
+        snapshot = json.loads(
             await asyncio.to_thread(
                 self.command,
                 [
@@ -312,12 +387,14 @@ print(json.dumps({'content': raw.decode('utf-8', errors='replace'), 'truncated':
                     self.remote_dir + "/planning_runtime.py",
                     "preflight",
                 ],
-                json.dumps(tasks).encode(),
+                json.dumps(tasks if tasks is not None else []).encode(),
             )
         )
+        snapshot["planning_container"] = [self.container_id, self.image_id]
+        return await storage_preflight(self, snapshot) if tasks and retained_storage else snapshot
 
 
-class PlanningDocker(DockerExecutor):
+class PlanningDocker(ArtifactExecutor):
     def __init__(self, executable, container_id, image_id):
         super().__init__(executable, container_id, image_id)
         self.remote_dir = (
@@ -328,6 +405,14 @@ class PlanningDocker(DockerExecutor):
     def command(self, arguments, payload=None):
         import subprocess
 
+        if self.debug_storage and arguments[0] == "exec":
+            index = arguments.index(self.container_id) + 1
+            arguments = [
+                *arguments[:index],
+                "env",
+                f"AE_JOB_ROOT={ARTIFACT_ROOT}",
+                *arguments[index:],
+            ]
         # Structured results are bounded independently from the diagnostic transport.
         result = subprocess.run(
             [self.executable, *arguments],
@@ -368,7 +453,7 @@ class PlanningDocker(DockerExecutor):
     async def preflight(self, tasks=None):
         await self.validate({"kind": "framework_smoke", "duration_seconds": 0})
         await self.install_runtime()
-        return json.loads(
+        snapshot = json.loads(
             await asyncio.to_thread(
                 self.command,
                 [
@@ -379,15 +464,18 @@ class PlanningDocker(DockerExecutor):
                     self.remote_dir + "/planning_runtime.py",
                     "preflight",
                 ],
-                json.dumps(tasks).encode(),
+                json.dumps(tasks if tasks is not None else []).encode(),
             )
         )
+        snapshot["planning_container"] = [self.container_id, self.image_id]
+        return await storage_preflight(self, snapshot) if tasks else snapshot
 
 
 class PlanningSSH(SSHExecutor):
     def __init__(self, connection):
         super().__init__(connection)
-        combined = hashlib.sha256(self.runtime.read_bytes() + RUNTIME.read_bytes()).hexdigest()
+        self.sources = (self.runtime, RUNTIME, RUNTIME.with_name("performance_adapter.py"), RUNTIME.with_name("performance_model.py"))
+        combined = hashlib.sha256(b"".join(p.read_bytes() for p in self.sources)).hexdigest()
         self.remote_runtime = f"{self.root}/runtime/{combined}/job_runtime.py"
 
     def prepare(self, client):
@@ -409,7 +497,7 @@ class PlanningSSH(SSHExecutor):
             ],
         )
         with client.open_sftp() as sftp:
-            for source in (self.runtime, RUNTIME):
+            for source in self.sources:
                 remote = folder + "/" + source.name
                 try:
                     entry = sftp.lstat(remote)
@@ -436,7 +524,7 @@ class PlanningSSH(SSHExecutor):
                     self.command(
                         client,
                         ["python3", path, "preflight"],
-                        json.dumps(tasks).encode(),
+                        json.dumps(tasks if tasks is not None else []).encode(),
                     )
                 )
 
@@ -486,14 +574,7 @@ async def transport(session, settings, inputs):
         row = await session.get(SSHResourceBinding, inputs["resource_id"])
         if row is None:
             raise ValueError("SSH binding missing")
-        import os
-
-        config_path = (
-            os.environ.get("AE_PLANNING_CONTAINER_CONFIG") or settings.planning_container_config
-        )
-        if not config_path:
-            raise ValueError("Explicit remote planning container binding required")
-        bindings = json.loads(Path(config_path).read_text(encoding="utf-8"))
+        bindings = planning_config(settings)
         binding = bindings.get(str(row.id))
         if not binding:
             raise ValueError("Selected SSH resource has no pinned planning container")
@@ -507,6 +588,10 @@ async def transport(session, settings, inputs):
     if row is None:
         raise ValueError("Docker binding missing")
     return PlanningDocker(settings.docker_executable, row.container_id, row.image_id)
+
+
+class NodeEnvironmentUnavailable(ValueError):
+    """A per-dataset registration could not be materialized on the selected node."""
 
 
 class HarborDaemonUnavailable(RuntimeError):
@@ -577,11 +662,14 @@ else:
             if row is None:
                 if getattr(self, "expected_container_id", None):
                     raise ValueError("Previously recorded task container is missing")
-                image_id = self.control.command(
-                    client, ["docker", "image", "inspect", "--format", "{{.Id}}", self.image_id]
-                ).decode().strip()
+                try:
+                    image_id = self.control.command(
+                        client, ["docker", "image", "inspect", "--format", "{{.Id}}", self.image_id]
+                    ).decode().strip()
+                except RuntimeError as exc:
+                    raise NodeEnvironmentUnavailable("shared_image_unavailable") from exc
                 if image_id != self.image_id:
-                    raise ValueError("Pinned execution image is unavailable")
+                    raise NodeEnvironmentUnavailable("shared_image_unavailable")
                 argv = [
                     "docker", "create", "--name", self.name,
                     "--label", "autoeval.dataset_execution=" + self.owner,
@@ -622,7 +710,10 @@ else:
                         argv += [self.image_id]
                 else:
                     argv += ["--entrypoint", "python3", self.image_id, "-c", "import time; time.sleep(10**8)"]
-                self.control.command(client, argv)
+                try:
+                    self.control.command(client, argv)
+                except DockerBindSourceMissing as exc:
+                    raise NodeEnvironmentUnavailable("dataset_mount_unavailable") from exc
                 row = self._find(client)
                 if row is None:
                     raise RuntimeError("Task container creation could not be confirmed")
@@ -665,7 +756,13 @@ raise SystemExit(1)
         return container_id
 
     async def preflight(self, tasks=None):
-        result = await super().preflight(tasks)
+        if tasks and (runtime := self.template.get("shared_image")):
+            targets = [readonly_mount_paths(m)[1] for m in self.template["readonly_mounts"]]
+            extra = {"accuracy_mounts": targets}
+            if self.template["family"] == "harbor":
+                extra = {"harbor_revision": runtime["harbor_revision"], "harbor_mounts": targets}
+            tasks = [{**task, **extra} for task in tasks]
+        result = await super().preflight(tasks, retained_storage=False)
         if self.template["family"] != "harbor" or not result["execution_ready"]:
             return result
 
@@ -752,12 +849,7 @@ finally:
 
 
 def executor_templates(settings, resource_id):
-    path = settings.planning_container_config
-    if not path:
-        return {}
-    return json.loads(Path(path).read_text(encoding="utf-8")).get(str(resource_id), {}).get(
-        "executors", {}
-    )
+    return planning_config(settings).get(str(resource_id), {}).get("executors", {})
 
 
 def readonly_mount_paths(mount):
@@ -786,14 +878,53 @@ def readonly_mount_paths(mount):
     return paths
 
 
+def shared_execution_entry(runtime, node, family, task):
+    revision = task["tool"]["revision"]
+    mounts = node["datasets"].get(task.get("dataset"))
+    params = task["compilation"]["config"].get("params", {})
+    if (not isinstance(mounts, list) or not mounts or revision != runtime.aisbench_revision
+            or params.get("ais_bench_root") != runtime.tool_root):
+        return None
+    if any(PurePosixPath(runtime.tool_root).is_relative_to(readonly_mount_paths(m)[1]) for m in mounts):
+        raise ValueError("Dataset mount shadows the image tool root")
+    data_path = (task["compilation"].get("runtime_config", {}).get("datasets_dir")
+                 if family == "aisbench" else params.get("path"))
+    if not data_path or ".." in PurePosixPath(data_path).parts or not any(
+        PurePosixPath(data_path).is_relative_to(readonly_mount_paths(mount)[1])
+        or PurePosixPath(readonly_mount_paths(mount)[1]).is_relative_to(data_path)
+        for mount in mounts
+    ):
+        return None
+    return {
+        **(node.get("harbor", {}) if family == "harbor" else {}),
+        "image_id": runtime.image_id, "revision": revision, "readonly_mounts": mounts,
+    }
+
+
 def execution_template(settings, resource_id, task):
     import re
 
     from autoeval.evaluation.tool_dispatch import tool_for
 
     family = tool_for(task).name
-    entry = executor_templates(settings, resource_id).get(family)
-    if not entry or entry.get("revision") != task["tool"]["revision"]:
+    config = planning_config(settings)
+    frozen = task.get("execution_template")
+    if frozen and (previous := frozen.get("shared_image")) and previous != config.get("aisbench_runtime"):
+        config = config.get("retained_aisbench", {}).get(previous["version"], {})
+        if config.get("aisbench_runtime") != previous:
+            return None
+    node = config.get(str(resource_id), {})
+    entries = node.get("executors", {})
+    revision = task["tool"]["revision"]
+    runtime = None
+    # Persisted legacy tasks must still resolve against their original template.
+    registration = shared_node(config, resource_id) if family in {"aisbench", "harbor"} else None
+    if registration and (frozen is None or "shared_image" in frozen):
+        runtime, node = registration
+        entry = shared_execution_entry(runtime, node, family, task)
+    else:
+        entry = entries.get(f"{family}@{revision}", entries.get(family))
+    if not entry or entry.get("revision") != revision:
         return None
     if family == "harbor" and entry.get("private_docker") is not True:
         return None
@@ -812,6 +943,8 @@ def execution_template(settings, resource_id, task):
             if key in {"AE_VALIDATED_DATASETS", "AE_HARBOR_NETWORK_CAPACITY"}
         },
     }
+    if runtime:
+        template["shared_image"] = runtime.model_dump()
     helper = entry.get("rootless_docker_helper")
     if helper is not None:
         if (
@@ -824,6 +957,12 @@ def execution_template(settings, resource_id, task):
         template["rootless_docker_helper"] = helper
         if entry.get("shared_trial_workdir") is True:
             template["shared_trial_workdir"] = True
+            # The shared workdir runs under a numeric UID without a passwd entry.
+            template["environment"].update(
+                USER="autoeval", LOGNAME="autoeval", BFCL_PROJECT_ROOT="/tmp/autoeval-bfcl"
+            )
+        if entry.get("offline_case_images") is True:
+            template["offline_case_images"] = True
     return template
 
 

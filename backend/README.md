@@ -93,6 +93,8 @@ API、Worker、Dispatcher 和 Reconciler 命令位于 `autoeval.entrypoints`，�
 
 接口输入输出、ORM 注册与实体外键见[数据契约与实体关系](../docs/backend-data-model.md)。
 
+Harbor 运行中的任务详情通过 `summary.progress` 返回样本进度。`total_count` 来自本次子作业冻结的样本集合，`finish_count` 按已写出终态结果的样本去重，同一样本的多个 trial 只计一次。
+
 测评接口、执行活动和监控实现在 `evaluation/`，规划观测和探测投递在
 `planning/`，Docker 与 SSH 执行器在 `resources/`。计费模型、额度、账本和
 网关实现在 `billing/`，Langfuse 导入与结果标识在 `reporting/`。
@@ -147,6 +149,8 @@ SSH 节点是执行资源，容器由平台按子任务创建。首次预检也�
 模板无需 `container_id`。镜像必须包含匹配的工具及平台适配器，数据可以包含在镜像中，
 或通过只读挂载提供。平台仍校验工具版本、评分文件和数据目录。
 
+同一节点有多个工具版本时，可在 `executors` 中以 `harbor@<完整revision>` 等键登记版本专用模板。平台优先读取精确版本键，缺少该键时再检查默认工具模板的版本。API 与规划工作进程应指向同一份 `AE_PLANNING_CONTAINER_CONFIG`。
+
 Unified evaluation accepts SSH resources. Configure the protected
 `AE_PLANNING_CONTAINER_CONFIG` mapping by SSH binding UUID. Each binding's
 `executors` object maps tool names to execution templates with `revision`,
@@ -164,7 +168,7 @@ snapshots. Apply migrations through `0038_cleanup_attempt_order` before starting
 updated worker and reconciler.
 
 Harbor 节点也可在模板中配置 `rootless_docker_helper`，值为节点上可执行的
-`deploy/r13-rootless-docker` 的绝对路径。将该程序安装在节点已配置的
+`deploy/executors/harbor/r13-rootless-docker` 的绝对路径。将该程序安装在节点已配置的
 Docker 静态工具目录中，与 `docker/`、`docker-rootless-extras/` 同级。
 节点需为 SSH 用户配置 subordinate UID/GID，并提供 `ip`、Python 3.9+
 和支持 pidfd 的 Linux 内核。每个子任务有独立套接字和状态目录。
@@ -193,12 +197,12 @@ fixture configured for a no-model trial. Both tests exercise preflight,
 native execution, SSH result retrieval, and removal on the configured node.
 
 The AISBench source lock records exact file bytes. For a disposable checkout at
-the locked commit, run `python deploy/prepare_r13_aisbench_source.py <checkout>`
+the locked commit, run `python deploy/executors/aisbench/prepare_r13_aisbench_source.py <checkout>`
 from the repository root before packaging the image. The command reconstructs
 CRLF bytes only when the result exactly matches the recorded SHA-256 and stops
 on any other discrepancy.
 
-Build the Harbor private-daemon image with `deploy/r13-harbor.Dockerfile` from
+Build the Harbor private-daemon image with `deploy/executors/harbor/Dockerfile.r13-base` from
 the repository root. Set `HARBOR_BASE` to the local Harbor runner containing
 the locked tool and its `/opt/venvs/harbor` environment. Set `ADAPTOR_IMAGE` to
 the AISBench image built with the locked adaptor. Pin the resulting image ID
@@ -212,3 +216,5 @@ trial images before running the Harbor preflight.
 部署 API、dispatcher 和执行 worker 到同一版本，数据库迁移到 `0041` 对应的迁移头后，使用 `AE_EVALUATION_FOLLOW_UP_ENABLED=true` 开放确认。预览接口只读，确认请求需携带预览的来源轮次、选择摘要和 `Idempotency-Key`。任务与报告使用原任务 ID，历史报告继续按各自报告 ID 读取。
 
 `samples_unresolved` 表示无法核对历史请求是否已发出，`resource_changed` 表示执行节点当前配置与冻结模板不一致。批量续跑遇到这些情况会停止受理。手动单 Case 重试允许采用同一资源当前兼容的工具模板，确认时将它冻结到新分片。如果原样本身份一致、旧作业已失败或取消并完成清理，且本次作业没有仍在执行的样本记录，历史派发回执缺失会提示可能重复产生费用，操作者可确认重试。模板不可用、作业仍在途、预算或模型校验失败时仍会返回阻塞原因。原任务明确选择不限费用时，手动重试单个 Case 从新轮次受理时起计算 24 小时执行期限，Worker 重启后沿用同一截止时间。有金额预算的任务及批量续跑沿用原预算和期限。回滚前关闭确认入口，核对已受理轮次、未释放租约和报告版本；保留证据及数据库，使用兼容版本继续处理已受理轮次。
+
+手动批量重试沿用 Case 重试的资源、预算与轮次规则。向任务的 `batch-case-retry-preview` POST 所选 `cases`（每项含 `dataset_key` 与 `sample_id`）取得只读预览。向 `batch-case-retry` POST 同一清单、来源轮次和选择摘要，并携带 `Idempotency-Key`。相同样本去重，清单顺序不影响确认；任何选中项无法受理时整批停止。一次确认生成一个轮次，未选样本沿用此前报告引用。

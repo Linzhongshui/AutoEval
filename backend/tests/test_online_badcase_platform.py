@@ -2,6 +2,7 @@
 
 import json
 import uuid
+from collections import deque
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
@@ -12,10 +13,10 @@ from autoeval.planning.schemas import TaskInput
 from autoeval_runtime.planning_runtime import OnlineBadcaseObserver
 
 
-def task_payload():
+def task_payload(dataset="GPQA"):
     return {
-        "task_id": "GPQA",
-        "dataset": "GPQA",
+        "task_id": dataset.replace("-", "_"),
+        "dataset": dataset,
         "compilation_id": str(uuid.uuid4()),
         "manifest_id": str(uuid.uuid4()),
     }
@@ -28,7 +29,7 @@ def test_task_input_hides_disabled_switch():
     assert enabled["online_badcase"] is True
 
 
-def compiled(subcommand="llm_accuracy", params=None):
+def compiled(subcommand="llm_accuracy", params=None, locked=None):
     return {
         "input_ready": True,
         "adaptor_revision": "955089ab32ef696c231d628f5ad0d9da28f430c4",
@@ -40,34 +41,39 @@ def compiled(subcommand="llm_accuracy", params=None):
             if params is not None
             else {"datasets": ["gpqa"], "batch_size": 1, "model_type": "vllm_api_general_chat"},
         },
-        "locked_fields": {"params.batch_size": 1},
+        "locked_fields": {"params.batch_size": 1, **(locked or {})},
         "runtime_config": {},
     }
 
 
 class Session:
-    def __init__(self, payload):
-        self.payload = payload
+    """Return one compilation payload per task, keyed by compilation id."""
+
+    def __init__(self, payloads, profiles=None, benchmarks=None, assets=None):
+        self.payloads = payloads
+        self.profiles = deque(profiles or [])
+        self.benchmarks = benchmarks or {}
+        self.assets = assets or {}
 
     async def get(self, model, key):
         name = model.__name__
         if name == "StandardInputCompilation":
-            return SimpleNamespace(payload=self.payload, input_id=uuid.uuid4(), sha256="b" * 64)
+            return SimpleNamespace(payload=self.payloads[key], input_id=key, sha256="b" * 64)
         if name == "DatasetManifest":
             return SimpleNamespace(
                 id=key,
-                dataset_version_id=uuid.uuid4(),
+                dataset_version_id=key,
                 scope="full",
                 sha256="c" * 64,
                 sample_count=2,
             )
         if name == "AssetVersion":
-            return SimpleNamespace(asset_id=uuid.uuid4())
+            return SimpleNamespace(asset_id=key)
         if name == "Asset":
-            return SimpleNamespace(asset_key="GPQA")
+            return SimpleNamespace(asset_key=self.assets[key])
         if name == "StandardInputVersion":
             return SimpleNamespace(
-                benchmark="GPQA_Diamond",
+                benchmark=self.benchmarks[key],
                 source_model="fixture",
                 revision="r",
                 repository="repo",
@@ -76,27 +82,55 @@ class Session:
         return None
 
     async def scalar(self, query):
-        return SimpleNamespace(
-            full_manifest_id=uuid.uuid4(),
-            lite_manifest_id=uuid.uuid4(),
-            sha256="d" * 64,
-            contract={"family": "ais_bench", "revision": "r"},
-        )
+        return self.profiles.popleft() if self.profiles else None
 
 
-async def resolve(monkeypatch, payload, online_badcase):
+def profile():
+    return SimpleNamespace(
+        full_manifest_id=uuid.uuid4(),
+        lite_manifest_id=uuid.uuid4(),
+        sha256="d" * 64,
+        contract={"family": "ais_bench", "revision": "r"},
+    )
+
+
+async def resolve_tasks(monkeypatch, tasks):
+    """Run resolve_inputs over one request; returns inputs or the HTTPException."""
     from fastapi import HTTPException
 
     from autoeval.planning import PlanInput, resolve_inputs
+
+    payloads = {}
+    benchmarks = {}
+    assets = {}
+    request_tasks = []
+    profiles = []
+    for dataset, payload, online_badcase in tasks:
+        compilation_id = uuid.uuid4()
+        manifest_id = uuid.uuid4()
+        payload["credential_binding"] = {"target_id": None}
+        payloads[compilation_id] = payload
+        benchmarks[compilation_id] = "GPQA_Diamond" if dataset == "GPQA" else dataset
+        assets[manifest_id] = "GPQA" if dataset == "GPQA" else dataset
+        profiles.append(profile())
+        request_tasks.append(
+            {
+                "task_id": dataset.replace("-", "_"),
+                "dataset": dataset,
+                "compilation_id": str(compilation_id),
+                "manifest_id": str(manifest_id),
+                "online_badcase": online_badcase,
+            }
+        )
 
     body = PlanInput(
         target_id=str(uuid.uuid4()),
         resource_id=str(uuid.uuid4()),
         resource_kind="customer_ssh",
-        tasks=[{**task_payload(), "online_badcase": online_badcase}],
+        tasks=request_tasks,
     )
-
-    payload["credential_binding"] = {"target_id": str(body.target_id)}
+    for payload in payloads.values():
+        payload["credential_binding"] = {"target_id": str(body.target_id)}
 
     async def target(*args):
         return {"model": "FIXTURE", "base_url": "https://fixture.invalid"}
@@ -114,31 +148,105 @@ async def resolve(monkeypatch, payload, online_badcase):
     )
     try:
         return await resolve_inputs(
-            Session(payload), SimpleNamespace(archived_manifest_ids=[]), body
+            Session(payloads, profiles, benchmarks, assets),
+            SimpleNamespace(archived_manifest_ids=[]),
+            body,
         )
     except HTTPException as exc:
         return exc
 
 
+async def resolve(monkeypatch, payload, online_badcase, dataset="GPQA"):
+    return await resolve_tasks(monkeypatch, [(dataset, payload, online_badcase)])
+
+
+def generation_kwargs(inputs, index=0):
+    return inputs["tasks"][index]["compilation"]["config"]["params"].get("generation_kwargs") or {}
+
+
 async def test_resolve_inputs_injects_tag_only_detector(monkeypatch):
     inputs = await resolve(monkeypatch, compiled(), True)
-    params = inputs["tasks"][0]["compilation"]["config"]["params"]
-    assert params["generation_kwargs"]["online_badcase"] == {"abort": False}
-    assert params["dump_eval_details"] is True
+    assert generation_kwargs(inputs)["online_badcase"] == {"abort": False}
+    assert inputs["tasks"][0]["compilation"]["config"]["params"]["dump_eval_details"] is True
     assert inputs["tasks"][0]["online_badcase"] is True
 
 
 async def test_resolve_inputs_keeps_detection_off_by_default(monkeypatch):
     inputs = await resolve(monkeypatch, compiled(), False)
-    params = inputs["tasks"][0]["compilation"]["config"]["params"]
-    assert "generation_kwargs" not in params
+    assert "online_badcase" not in generation_kwargs(inputs)
+
+
+async def test_resolve_inputs_strips_preset_detection_when_switch_is_off(monkeypatch):
+    """A submitted template may preset abort=true; the off switch must remove it."""
+    preset = {
+        "datasets": ["gpqa"],
+        "batch_size": 1,
+        "model_type": "vllm_api_general_chat",
+        "generation_kwargs": {
+            "temperature": 0,
+            "online_badcase": {"abort": True, "min_chars": 120},
+        },
+    }
+    locked = {"params.generation_kwargs.online_badcase.abort": True}
+    inputs = await resolve(monkeypatch, compiled(params=preset, locked=locked), False)
+    assert "online_badcase" not in generation_kwargs(inputs)
+    assert generation_kwargs(inputs)["temperature"] == 0
+    assert "params.generation_kwargs.online_badcase.abort" not in inputs["tasks"][0][
+        "compilation"
+    ]["locked_fields"]
+
+
+async def test_resolve_inputs_overrides_preset_abort_when_switch_is_on(monkeypatch):
+    preset = {
+        "datasets": ["gpqa"],
+        "batch_size": 1,
+        "model_type": "vllm_api_general_chat",
+        "generation_kwargs": {"online_badcase": {"abort": True, "min_chars": 120}},
+    }
+    inputs = await resolve(monkeypatch, compiled(params=preset), True)
+    assert generation_kwargs(inputs)["online_badcase"] == {"abort": False, "min_chars": 120}
 
 
 async def test_resolve_inputs_rejects_agent_dataset(monkeypatch):
     from fastapi import HTTPException
 
-    exc = await resolve(monkeypatch, compiled("harbor_agent"), True)
+    exc = await resolve(monkeypatch, compiled("harbor_agent"), True, dataset="DeepSWE")
     assert isinstance(exc, HTTPException) and exc.status_code == 422
+
+
+async def test_mixed_dataset_keeps_agent_task_without_detection(monkeypatch):
+    """GPQA on + DeepSWE off must submit as one accepted request."""
+    agent_params = {
+        "batch_size": 1,
+        "n_concurrent_trials": 1,
+        "agent_name": "fixture",
+        "path": "/tmp/tasks",
+        "model_names": ["fixture"],
+        "api_base": "https://fixture.invalid",
+    }
+    inputs = await resolve_tasks(
+        monkeypatch,
+        [
+            ("GPQA", compiled(), True),
+            ("DeepSWE", compiled("harbor_agent", params=agent_params), False),
+        ],
+    )
+    assert isinstance(inputs, dict), inputs
+    assert inputs["tasks"][0]["online_badcase"] is True
+    assert generation_kwargs(inputs, 0)["online_badcase"] == {"abort": False}
+    assert inputs["tasks"][1].get("online_badcase") is None
+    assert "online_badcase" not in generation_kwargs(inputs, 1)
+
+
+def contract(case_ids=("0", "1"), slice_map=None, dataset_abbr="GPQA_diamond"):
+    return {
+        "model_abbr": "fixture",
+        "dataset_abbr": dataset_abbr,
+        "case_ids": list(case_ids),
+        "sample_ids": {case_id: f"gpqa_diamond:{case_id}" for case_id in case_ids},
+        "dataset": "GPQA",
+        **({"slice_index_to_tool_id": slice_map} if slice_map else {}),
+    }
 
 
 def observation(hits=2):
@@ -186,6 +294,20 @@ def test_monitor_projection_bounds_online_badcase():
     assert archived == value
 
 
+def test_monitor_projection_keeps_missing_duration_absent():
+    stamp = datetime.now(UTC).isoformat()
+    task = {
+        "task_name": "fixture",
+        "status": "running",
+        "observed_at": stamp,
+        "online_badcase": {"enabled": True, "hits": 3, "wasted_ms": None, "wasted_ms_samples": 0},
+    }
+    projection = normalize(task, {"task_name": "fixture"}, "aisbench_native_predictions", stamp)
+    value = projection["online_badcase"]
+    assert value["hits"] == 3 and value["wasted_ms"] is None
+    assert value["wasted_ms_samples"] == 0
+
+
 def test_monitor_projection_ignores_invalid_payload():
     stamp = datetime.now(UTC).isoformat()
     task = {"task_name": "fixture", "status": "running", "online_badcase": "raw"}
@@ -213,10 +335,11 @@ async def test_publish_forwards_online_badcase(monkeypatch):
             return False
 
     monkeypatch.setattr(planning_observations, "save_observation", save)
-    child = uuid.uuid4()
+    child_id = uuid.uuid4()
+    child = SimpleNamespace(id=child_id, payload={"samples": [{"sample_id": "s0"}]})
     progress = {
         "source": "aisbench_native_predictions",
-        "job_id": str(child),
+        "job_id": str(child_id),
         "finish_count": 2,
         "total_count": 4,
         "observed_at": datetime.now(UTC).isoformat(),
@@ -235,60 +358,131 @@ def write_records(path, rows):
             handle.write(json.dumps(row) + "\n")
 
 
+def hit(case_id, **badcase):
+    payload = {"reason": "short_cycle", "detected_at_chars": 200, "total_chars": 320, "wasted_ms": 10}
+    payload.update(badcase)
+    return {
+        "data_abbr": "GPQA_diamond",
+        "id": int(case_id) if str(case_id).isdigit() else case_id,
+        "online_badcase": payload,
+    }
+
+
 def test_observer_reads_incrementally_and_dedupes(tmp_path):
     output = tmp_path / "output"
     predictions = output / "20261123_080000" / "predictions" / "fixture" / "gpqa.jsonl"
-    write_records(
-        predictions,
-        [
-            {"id": "0", "online_badcase": {"reason": "short_cycle", "detected_at_chars": 200, "total_chars": 320, "wasted_ms": 10}},
-            {"id": "1", "success": True},
-        ],
-    )
-    observer = OnlineBadcaseObserver(output, "fixture")
+    write_records(predictions, [hit("0"), {"data_abbr": "GPQA_diamond", "id": 1, "success": True}])
+    observer = OnlineBadcaseObserver(output, contract(("0", "1", "2")))
     first = observer.poll()
-    assert first["hits"] == 1 and first["wasted_chars"] == 120 and first["wasted_ms"] == 10
+    assert first["hits"] == 1
+    assert first["wasted_chars"] == 120 and first["wasted_ms"] == 10
+    assert first["wasted_ms_samples"] == 1
     write_records(
         predictions,
-        [
-            {"id": "0", "online_badcase": {"reason": "short_cycle", "detected_at_chars": 200, "total_chars": 320, "wasted_ms": 10}},
-            {"id": "2", "online_badcase": {"reason": "long_segment", "repeat_chars": 64, "max_out_len_hit": True, "aborted": False}},
-        ],
+        [hit("0"), hit("2", reason="long_segment", repeat_chars=64, max_out_len_hit=True)],
     )
     second = observer.poll()
     assert second["hits"] == 2 and second["max_out_len_hits"] == 1
-    assert second["wasted_chars"] == 184
-    assert [row["case_id"] for row in second["details"]] == ["0", "2"]
+    assert second["wasted_chars"] == 240
+    assert [row["case_id"] for row in second["details"]] == [
+        "gpqa_diamond:0",
+        "gpqa_diamond:2",
+    ]
+
+
+def test_observer_maps_slice_indices_to_frozen_samples(tmp_path):
+    """A [4:6] slice reports the manifest samples, not the tool-local indices."""
+    output = tmp_path / "output"
+    predictions = output / "20261123_080000" / "predictions" / "fixture" / "gpqa.jsonl"
+    observations = contract(("4", "5"), slice_map={"0": "4", "1": "5"})
+    observations["sample_ids"] = {"4": "gpqa_diamond:4", "5": "gpqa_diamond:5"}
+    write_records(predictions, [hit("0"), hit("1")])
+    value = OnlineBadcaseObserver(output, observations).poll()
+    assert [row["case_id"] for row in value["details"]] == [
+        "gpqa_diamond:4",
+        "gpqa_diamond:5",
+    ]
+    assert [row["native_case_id"] for row in value["details"]] == ["0", "1"]
+
+
+def test_case_contract_publishes_slice_mapping():
+    from autoeval.planning.planning_observations import case_contract
+
+    task = {
+        "dataset": "GPQA",
+        "compilation": {
+            "config": {
+                "params": {
+                    "abbr": "fixture",
+                    "datasets": ["gpqa"],
+                    "dataset_test_range": "[4:6]",
+                }
+            }
+        },
+        "samples": [
+            {"sample_id": "gpqa_diamond:4", "tool_case_id": "4"},
+            {"sample_id": "gpqa_diamond:5", "tool_case_id": "5"},
+        ],
+    }
+    value = case_contract(task)
+    assert value["slice_index_to_tool_id"] == {"0": "4", "1": "5"}
+    assert value["sample_ids"] == {"4": "gpqa_diamond:4", "5": "gpqa_diamond:5"}
+
+
+def test_observer_ignores_other_datasets_and_unfrozen_cases(tmp_path):
+    output = tmp_path / "output"
+    predictions = output / "20261123_080000" / "predictions" / "fixture" / "gpqa.jsonl"
+    rows = [
+        {**hit("0"), "data_abbr": "mmmu_pro"},
+        hit("9"),
+        hit("0"),
+    ]
+    write_records(predictions, rows)
+    value = OnlineBadcaseObserver(output, contract(("0", "1"))).poll()
+    assert value["hits"] == 1
+    assert [row["case_id"] for row in value["details"]] == ["gpqa_diamond:0"]
+
+
+def test_observer_reports_duration_coverage(tmp_path):
+    output = tmp_path / "output"
+    predictions = output / "20261123_080000" / "predictions" / "fixture" / "gpqa.jsonl"
+    write_records(predictions, [hit("0", wasted_ms=None), hit("1", wasted_ms=0)])
+    value = OnlineBadcaseObserver(output, contract(("0", "1"))).poll()
+    assert value["hits"] == 2
+    assert value["wasted_ms"] == 0 and value["wasted_ms_samples"] == 1
+
+    missing = tmp_path / "missing"
+    other = missing / "20261123_080000" / "predictions" / "fixture" / "gpqa.jsonl"
+    write_records(other, [hit("0", wasted_ms=None)])
+    absent = OnlineBadcaseObserver(missing, contract(("0", "1"))).poll()
+    assert absent["wasted_ms"] is None and absent["wasted_ms_samples"] == 0
 
 
 def test_observer_bounds_details_and_resets_rewritten_file(tmp_path):
     output = tmp_path / "output"
     predictions = output / "20261123_080000" / "predictions" / "fixture" / "gpqa.jsonl"
-    write_records(
-        predictions,
-        [{"id": str(i), "online_badcase": {"reason": "short_cycle"}} for i in range(25)],
-    )
-    observer = OnlineBadcaseObserver(output, "fixture")
+    case_ids = tuple(str(i) for i in range(25))
+    write_records(predictions, [hit(case_id, wasted_ms=None) for case_id in case_ids])
+    observer = OnlineBadcaseObserver(output, contract(case_ids))
     value = observer.poll()
     assert value["hits"] == 25 and len(value["details"]) == 20
     # A rewritten file must not keep stale offsets or duplicate counters.
-    predictions.write_text(
-        json.dumps({"id": "0", "online_badcase": {"reason": "short_cycle"}}) + "\n",
-        encoding="utf-8",
-    )
+    predictions.write_text(json.dumps(hit("0", wasted_ms=None)) + "\n", encoding="utf-8")
     reset = observer.poll()
-    assert reset["hits"] == 1 and [row["case_id"] for row in reset["details"]] == ["0"]
+    assert reset["hits"] == 1
+    assert [row["case_id"] for row in reset["details"]] == ["gpqa_diamond:0"]
 
 
 def test_observer_is_noop_without_predictions(tmp_path):
-    value = OnlineBadcaseObserver(tmp_path / "output", "fixture").poll()
+    value = OnlineBadcaseObserver(tmp_path / "output", contract()).poll()
     assert value == {
         "enabled": True,
         "hits": 0,
         "aborted": 0,
         "max_out_len_hits": 0,
         "wasted_chars": 0,
-        "wasted_ms": 0,
+        "wasted_ms": None,
+        "wasted_ms_samples": 0,
         "details": [],
     }
 
@@ -297,8 +491,11 @@ def test_observer_tolerates_partial_records(tmp_path):
     output = tmp_path / "output"
     predictions = output / "predictions" / "fixture" / "gpqa.jsonl"
     predictions.parent.mkdir(parents=True)
-    predictions.write_text('{"id": "0", "online_badcase": {"reason": "short', encoding="utf-8")
-    observer = OnlineBadcaseObserver(output, "fixture")
+    predictions.write_text(
+        '{"data_abbr": "GPQA_diamond", "id": 0, "online_badcase": {"reason": "short',
+        encoding="utf-8",
+    )
+    observer = OnlineBadcaseObserver(output, contract())
     assert observer.poll()["hits"] == 0
     with predictions.open("a", encoding="utf-8") as handle:
         handle.write('_cycle"}}\n')

@@ -58,12 +58,14 @@ def harbor_dispatch_contract(task):
     }
 
 
-async def publish(sessions, settings, run_id, child_id, progress):
+async def publish(sessions, settings, run_id, child, progress):
     if not progress or progress.get("source") not in {
         "aisbench_native_predictions",
         "harbor_result_files",
+        "aisbench_performance",
     }:
-        return
+        return progress
+    child_id = child.id
     if progress.get("job_id") != str(child_id):
         raise ValueError("Progress belongs to another dataset execution")
     async with sessions() as session:
@@ -84,6 +86,19 @@ async def publish(sessions, settings, run_id, child_id, progress):
         raise ValueError("Native prediction count regressed; retain last observation")
     final = progress.get("snapshot_kind") == "final"
     source = progress["source"]
+    if source == "aisbench_performance":
+        description = {
+            "collecting": "原生性能工具已退出，正在回收产物",
+            "native_summary": "AISBench 已写出原生性能摘要",
+            "replay_plan_ready": "AgentX 已写出轨迹回放计划",
+        }.get(progress.get("stage"), "原生性能工具运行中")
+    elif source == "harbor_result_files":
+        # Older remote specs may lack the Harbor dispatch contract.
+        if progress.get("total_count") is None:
+            progress = {**progress, "total_count": len(child.payload["samples"])}
+        description = "Harbor 已写出终态 trial；评分结果独立归档"
+    else:
+        description = "已完成原生预测记录；评分结果独立归档"
     task = {
         "task_name": str(child_id),
         "status": ("failed" if progress.get("tool_exit_code") else "completed")
@@ -95,12 +110,10 @@ async def publish(sessions, settings, run_id, child_id, progress):
         "total_count": progress.get("total_count")
         if progress.get("total_count") is not None
         else (binding.latest or {}).get("total_count"),
-        "progress_description": "Harbor 已写出终态 trial；评分结果独立归档"
-        if source == "harbor_result_files"
-        else "已完成原生预测记录；评分结果独立归档",
+        "progress_description": description,
         "online_badcase": progress.get("online_badcase"),
     }
-    await save_observation(
+    accepted = await save_observation(
         sessions,
         settings,
         binding.id,
@@ -109,6 +122,10 @@ async def publish(sessions, settings, run_id, child_id, progress):
         progress["observed_at"],
         kind="final" if final else "live",
     )
+    if source == "harbor_result_files":
+        # The binding may have retained a newer scan or a terminal snapshot.
+        return {"job_id": str(child_id), **accepted}
+    return progress
 
 
 def terminal_prediction_failures(task, result):
@@ -139,6 +156,12 @@ def terminal_prediction_failures(task, result):
 
 
 async def archive_native(sessions, settings, run_id, child, result, secret):
+    if details := result.get("harbor_details"):
+        if child.payload["compilation"]["config"]["subcommand"] != "harbor_agent":
+            raise ValueError("Unexpected Harbor details")
+        await archive_native_bundle(
+            sessions, settings, run_id, child.id, "harbor-details", {"files": details}, secret
+        )
     trials = result.get("harbor_native_trials")
     if trials:
         if child.payload["compilation"]["config"]["subcommand"] != "harbor_agent":
@@ -175,6 +198,7 @@ async def archive_native_bundle(sessions, settings, run_id, child_id, kind, payl
         raise ValueError("Credential found in native evidence")
     sha = digest(bundle)
     prefix = {
+        "harbor-details": "harbor-details",
         "planning-native": "native-predictions",
         "planning-harbor": "native-harbor-trials",
         "planning-dispatch": "sample-dispatch",
@@ -242,11 +266,11 @@ async def publish_lifecycle(sessions, settings, run_id, child, state, *, final=F
     if not final and binding.latest and binding.latest.get("source") != "executor_lifecycle":
         return  # Keep a more precise native observation instead of replacing it.
     latest = binding.latest or {}
-    native = latest.get("source") in {"aisbench_native_predictions", "harbor_result_files"}
+    native = latest.get("source") in {"aisbench_native_predictions", "harbor_result_files", "aisbench_performance"}
     task = {
         "task_name": str(child.id),
         "status": state,
-        "total_count": len(child.payload["samples"]),
+        "total_count": None if child.payload.get("dataset") in {"Synthetic", "AgentX"} else len(child.payload["samples"]),
         "finish_count": latest.get("finish_count") if native else None,
         "process_id": latest.get("process_id") if native else None,
         "start_time": latest.get("tool_start_time") if native else None,
@@ -263,3 +287,11 @@ async def publish_lifecycle(sessions, settings, run_id, child, state, *, final=F
         datetime.now(UTC).isoformat(),
         kind="final" if final else "live",
     )
+    # Return the native observation with its own timestamp and snapshot kind.
+    # The lifecycle event above can repeat a count collected before the job stopped.
+    done = latest.get("finish_count")
+    if final and native and type(done) is int and 0 <= done <= len(child.payload["samples"]):
+        return {
+            key: latest.get(key)
+            for key in ("source", "observed_at", "snapshot_kind", "finish_count", "total_count")
+        }

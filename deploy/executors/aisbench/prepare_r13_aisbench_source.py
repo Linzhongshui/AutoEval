@@ -6,7 +6,7 @@ import json
 import subprocess
 from pathlib import Path
 
-LOCK = Path(__file__).resolve().parents[1] / "backend" / "tool-locks" / "aisbench.json"
+LOCK = Path(__file__).resolve().parents[3] / "backend" / "tool-locks" / "aisbench.json"
 
 
 def prepare(checkout: Path) -> tuple[int, int]:

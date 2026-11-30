@@ -1,6 +1,7 @@
 import { TableWrap } from "../../shared/ui/TableWrap";
 import { formatScore, formatDuration } from "../../shared/format";
-import { RunMonitor, RunProgress } from "./RunMonitor";
+import { ExecutorFiles } from "./ExecutorFiles";
+import { MonitorSnapshots, RunLog, RunProgress } from "./RunMonitor";
 import { SearchableSelect } from "../../shared/ui/SearchableSelect";
 import { CopyIdentifier } from "../../shared/ui/CopyIdentifier";
 import { SubmissionReview } from "./SubmissionReview";
@@ -9,12 +10,12 @@ import { ListPagination } from "../../shared/ui/ListPagination";
 import { useEffect, useRef, useState } from "react";
 import { CheckCircle2, CircleAlert, Layers, Play } from "lucide-react";
 import { apiGet, apiGetPage, apiPost } from "../../shared/api";
-import type { Config, DatasetResult, Resource, Run, RunDetail, Target } from "./types";
-import { datasetProgress, eligibleConfig, eligibleTarget, formatTime, isTerminal, resourceLabel, runLink, withSelected } from "./logic";
+import type { Config, Resource, Run, RunDetail, Target } from "./types";
+import { datasetSampleProgress, eligibleConfig, eligibleTarget, formatTime, isTerminal, resourceLabel, runLink, withSelected } from "./logic";
 import { useDefaultConfig, useOptions } from "./hooks";
 import { useExplorationSubmission } from "./submitIntent";
 import { usePolling } from "../../shared/hooks/usePolling";
-import { cleanupStatus, datasetStatus, taskStatus, toneClass } from "../../shared/status";
+import { cleanupStatus, datasetStatus, taskStatus, toneClass, validityLabels } from "../../shared/status";
 import { CaseHistory } from "../reporting/CaseHistory";
 import { FollowUpConfirmation, type CaseTarget } from "./FollowUpConfirmation";
 import { ExecutionRounds } from "./ExecutionRounds";
@@ -22,22 +23,15 @@ import { ExecutionRounds } from "./ExecutionRounds";
 const terminal = (state: string) => isTerminal(state);
 const time = formatTime;
 
-const environmentLabels: Record<string, string> = {
-  waiting_capacity: "等待容量", creating: "正在创建", submitting: "已分配",
-  cleanup_pending: "待清理", cleaned: "已回收", not_created: "未创建",
-};
-
-function DatasetEnvironment({ environment }: { environment: NonNullable<DatasetResult["execution_environment"]> }) {
-  return <>
-    <small>SSH 主机 {environment.host || environment.resource_id}</small>
-    <small title={environment.revision}>{environment.tool} · {environment.revision.slice(0, 12)}</small>
-    <small>{environment.container_id && `容器 ${environment.container_id} · `}{environmentLabels[environment.state] || environment.state}</small>
-  </>;
-}
-
-export function EvaluationRuns({ runId = "", initialTarget = "", allowSubmit = false }: { runId?: string; initialTarget?: string; allowSubmit?: boolean }) {
-  const [caseDataset, setCaseDataset] = useState<{ runId: string; dataset: string }>();
-  const [followUp, setFollowUp] = useState<{ runId: string; target?: CaseTarget }>();
+export function EvaluationRuns({ runId = "", initialTarget = "", allowSubmit = false, debugEnabled = false }: { debugEnabled?: boolean; runId?: string; initialTarget?: string; allowSubmit?: boolean }) {
+  const [caseFilter, setCaseFilter] = useState<{ dataset: string; state: string }>();
+  const caseSection = useRef<HTMLElement>(null);
+  function showCases(dataset: string, state = "") {
+    setCaseFilter({ dataset, state });
+    caseSection.current?.focus({ preventScroll: true });
+    caseSection.current?.scrollIntoView({ block: "start" });
+  }
+  const [followUp, setFollowUp] = useState<{ runId: string; target?: CaseTarget; cases?: CaseTarget[] }>();
   const configs = useOptions<Config>("/test-configs", allowSubmit);
   const targets = useOptions<Target>("/target-bindings", allowSubmit);
   const docker = useOptions<Resource>("/resources", allowSubmit);
@@ -56,11 +50,11 @@ export function EvaluationRuns({ runId = "", initialTarget = "", allowSubmit = f
   const [next, setNext] = useState<number | null>(null);
   const [listLoading, setListLoading] = useState(true);
   const [listError, setListError] = useState("");
-  const [detailTab, setDetailTab] = useState("执行进度");
+  const [detailTab, setDetailTab] = useState("运行概览");
   const [detail, setDetail] = useState<RunDetail | null>(null);
   const [reportEvidence, setReportEvidence] = useState<unknown>(null);
-  const [lastRefresh, setLastRefresh] = useState(0);
   const [detailError, setDetailError] = useState("");
+  const [includeTest, setIncludeTest] = useState(false);
   const [statusFilter, setStatusFilter] = useState("全部状态");
   const [resourceFilter, setResourceFilter] = useState("全部资源");
   const [query, setQuery] = useState("");
@@ -75,7 +69,7 @@ export function EvaluationRuns({ runId = "", initialTarget = "", allowSubmit = f
         if (!rows[0] || !eligibleTarget(rows[0])) { setMessage("服务不存在或不适用于当前GPQA探索路径。"); return; }
         setTarget(rows[0]); setMessage("已加载保存的服务，请确认配置和资源后提交。");
       }).catch(() => { if (!controller.signal.aborted) setMessage("服务读取失败，请返回服务配置重试。"); });
-    return () => controller.abort();
+      return () => controller.abort();
   }, [initialTarget]);
 
   // A filter change invalidates in-flight list responses so slow answers never
@@ -86,12 +80,12 @@ export function EvaluationRuns({ runId = "", initialTarget = "", allowSubmit = f
     setRuns([]);
     setNext(null);
     setListLoading(true);
-  }, [offset, pageSize, statusFilter, resourceFilter, query]);
+  }, [offset, pageSize, statusFilter, resourceFilter, query, includeTest]);
   usePolling(
     async () => {
       const generation = listGeneration.current;
       try {
-        const page = await apiGetPage<Run[]>(`/evaluation-tasks?offset=${offset}&limit=${pageSize}&state=${encodeURIComponent(statusFilter === "全部状态" ? "" : statusFilter === "执行中" ? "active" : statusFilter)}&resource_kind=${encodeURIComponent(resourceFilter === "全部资源" ? "" : resourceFilter)}&query=${encodeURIComponent(query)}`);
+        const page = await apiGetPage<Run[]>(`/evaluation-tasks?offset=${offset}&limit=${pageSize}&include_test=${debugEnabled && includeTest}&state=${encodeURIComponent(statusFilter === "全部状态" ? "" : statusFilter === "执行中" ? "active" : statusFilter)}&resource_kind=${encodeURIComponent(resourceFilter === "全部资源" ? "" : resourceFilter)}&query=${encodeURIComponent(query)}`);
         if (generation !== listGeneration.current) return;
         setRuns(page.data);
         setNext(page.next_offset);
@@ -106,7 +100,7 @@ export function EvaluationRuns({ runId = "", initialTarget = "", allowSubmit = f
     },
     { intervalMs: 5000 },
   );
-  useEffect(() => { setOffset(0); }, [statusFilter, resourceFilter, query]);
+  useEffect(() => { setOffset(0); }, [statusFilter, resourceFilter, query, includeTest]);
 
   // Terminal runs can still be reclaiming their dataset containers.
   usePolling(
@@ -114,7 +108,6 @@ export function EvaluationRuns({ runId = "", initialTarget = "", allowSubmit = f
       try {
         const row = await apiGet<RunDetail>(`/evaluation-tasks/${encodeURIComponent(runId)}`);
         setDetail(row);
-        setLastRefresh(Date.now());
         setDetailError("");
       } catch {
         setDetailError("任务不存在或查询失败；已显示的状态可能过期，请勿据此重新提交。");
@@ -122,7 +115,7 @@ export function EvaluationRuns({ runId = "", initialTarget = "", allowSubmit = f
     },
     { enabled: Boolean(runId) && (!terminal(detail?.state || "") || Boolean(detail?.datasets?.some(d => d.execution_environment?.state === "cleanup_pending"))), intervalMs: 2000 },
   );
-  useEffect(() => { setDetail(null); setDetailError(""); }, [runId]);
+  useEffect(() => { setDetail(null); setDetailError(""); setDetailTab("运行概览"); setCaseFilter(undefined); setReportEvidence(null); }, [runId]);
 
   const action = async (kind: "cancel" | "cleanup") => {
     setBusy(true);
@@ -134,6 +127,20 @@ export function EvaluationRuns({ runId = "", initialTarget = "", allowSubmit = f
   const targetRows = withSelected(targets.rows.filter(eligibleTarget), target);
   const resourceRows = withSelected(resources.rows.filter((row) => resourceKind !== "customer_ssh" || row.native_tool_root), resource);
   const filteredRuns = runs;
+  const activeTab = detailTab === "测评产物" && !debugEnabled ? "运行概览" : detailTab;
+  const detailTabs = ["运行概览", "执行日志", ...(debugEnabled ? ["测评产物"] : []), "监控快照", "配置快照"];
+
+  const frozen = detail?.snapshot?.dataset_configurations?.find(row =>
+    row.config?.subcommand === "agentx" || row.config?.subcommand === "llm_perf");
+  const performanceTask = Boolean(frozen);
+  const agentx = frozen?.config?.subcommand === "agentx";
+  const load = frozen?.config?.params;
+  const loadFields = agentx
+    ? [["Weka 语料", "variant"], ["模式", "run_mode"], ["会话并发", "concurrency"], ["每档时长（秒）", "duration"], ["Trace 上限", "trace_limit"]]
+    : [["配置请求数", "requests"], ["并发数", "concurrency"], ["目标输入（token）", "input_tokens"], ["最大输出（token）", "max_output_tokens"]];
+  const workload = loadFields.filter(([, key]) => load?.[key] != null).map(([label, key]) =>
+    <div className="case-stat" key={key}><span>{label}</span><strong>{String(load?.[key])}</strong></div>);
+  const summary = detail?.report?.summary.performance as { total_requests?: number; successful_requests?: number } | undefined;
 
   return (
     <div className="stack evaluation-runs">
@@ -167,60 +174,152 @@ export function EvaluationRuns({ runId = "", initialTarget = "", allowSubmit = f
             <div className="filters">
               <label className="select-field"><span>状态</span><select aria-label="任务状态筛选" value={statusFilter} onChange={(event) => setStatusFilter(event.target.value)}><option>全部状态</option><option>执行中</option><option value="completed">已完成</option><option value="failed">执行失败</option><option value="cancelled">已取消</option></select></label>
               <label className="select-field"><span>资源</span><select aria-label="任务资源筛选" value={resourceFilter} onChange={(event) => setResourceFilter(event.target.value)}><option value="全部资源">全部资源</option><option value="docker_local">本机 Docker</option><option value="customer_ssh">客户 SSH 服务器</option><option value="aisbench_monitor">远程 AISBench</option></select></label>
+              {debugEnabled && <label><input type="checkbox" checked={includeTest} onChange={event => setIncludeTest(event.target.checked)} /> 包含验证任务</label>}
               <label className="search"><input aria-label="搜索任务" placeholder="搜索任务 ID 或模型" value={query} onChange={(event) => setQuery(event.target.value)} /></label>
             </div>
 
-            <TableWrap><table className="evaluation-run-table"><thead><tr><th>任务</th><th>模型</th><th>运行方式</th><th>资源</th><th>状态</th><th>报告</th><th>创建时间</th><th>操作</th></tr></thead><tbody>{filteredRuns.map((row) => <tr key={row.id}><td><a className="link strong" href={runLink(row.id)} title={row.id}>任务 {row.id.slice(0, 8)}</a></td><td>{row.remote_model || "—"}</td><td>{row.datasets?.join("、") || "历史测评"}</td><td>{resourceLabel(row.resource_kind)}</td><td><span className={`run-state-badge ${toneClass(taskStatus(row.state).tone)}`}>{taskStatus(row.state).label}</span></td><td>{row.report_id ? <a className="run-report-action" aria-label={`查看任务 ${row.id.slice(0, 8)} 的报告`} href={`#report/${row.report_id}`}>查看报告</a> : <span className="run-report-empty">未生成</span>}</td><td>{time(row.created_at)}</td><td><a className="link" href={runLink(row.id)}>查看</a>{" "}{row.follow_up_enabled && row.state === "cancelled" && <button className="link" type="button" onClick={() => setFollowUp({ runId: row.id })}>续跑测评</button>}</td></tr>)}</tbody></table>{!filteredRuns.length && <div className="empty">{listLoading ? "任务加载中…" : listError ? "任务查询失败" : "当前页没有符合条件的任务"}</div>}</TableWrap>
+            <TableWrap>
+              <table className="evaluation-run-table">
+                <thead><tr>
+                  <th>任务</th><th>模型</th><th>数据集</th>
+                  <th className="run-sample-count" title="提交时选定的计划样本总数">样本数</th>
+                  <th>资源</th><th className="run-state-column">状态</th><th className="run-report-column">报告</th>
+                  <th>创建时间</th><th>操作</th>
+                </tr></thead>
+                <tbody>{filteredRuns.map(row => <tr key={row.id}>
+                  <td><a className="link strong" href={runLink(row.id)} title={row.id}>任务 {row.id.slice(0, 8)}</a></td>
+                  <td>{row.remote_model || "—"}</td>
+                  <td>{row.datasets?.join("、") || "历史测评"}</td>
+                  <td className="run-sample-count">{row.sample_count ?? "—"}</td>
+                  <td>{resourceLabel(row.resource_kind)}</td>
+                  <td className="run-state-column"><span className={`run-state-badge ${toneClass(taskStatus(row.state).tone)}`}>{taskStatus(row.state).label}</span></td>
+                  <td className="run-report-column">{row.report_id
+                    ? <a className="run-report-action" aria-label={`查看任务 ${row.id.slice(0, 8)} 的报告`} href={`#report/${row.report_id}`}>查看报告</a>
+                    : <span className="run-report-empty">未生成</span>}</td>
+                  <td>{time(row.created_at)}</td>
+                  <td><a className="link" href={runLink(row.id)}>查看</a>{" "}
+                    {row.follow_up_enabled && row.state === "cancelled" && <button className="link" type="button" onClick={() => setFollowUp({ runId: row.id })}>续跑测评</button>}</td>
+                </tr>)}</tbody>
+              </table>
+              {!filteredRuns.length && <div className="empty">{listLoading ? "任务加载中…" : listError ? "任务查询失败" : "当前页没有符合条件的任务"}</div>}
+            </TableWrap>
             <ListPagination total={listLoading || listError ? undefined : statistics.total} label="任务" offset={offset} nextOffset={next} pageSize={pageSize} onOffsetChange={setOffset} onPageSizeChange={setPageSize} disabled={busy} />
           </section>
         </>
       )}
 
-      {runId && <a className="link back" href="#tasks">返回任务列表</a>}
+      {runId && !detail && !detailError && <p role="status">正在读取任务详情…</p>}
       {detailError && <p role="alert">{detailError}</p>}
       {detail && (
-        <article className="card stack execution-detail restored-detail" data-testid="evaluation-detail">
-          <div className="spread"><div className="detail-title"><h2 title={detail.id}>任务 {detail.id.slice(0, 8)}</h2><span className={`badge ${toneClass(taskStatus(detail.state).tone)}`} data-testid="evaluation-state">{taskStatus(detail.state).label}</span><span className="muted">探索测评</span></div>
+        <article key={detail.id} className="card stack execution-detail restored-detail" data-testid="evaluation-detail">
+          <header className="run-heading">
+            <div className="spread"><div className="detail-title">
+              <h1 title={detail.id}>任务 {detail.id.slice(0, 8)}</h1>
+              <span className={`run-status ${taskStatus(detail.state).tone}`} data-testid="evaluation-state">
+                {detail.state === "failed" && <CircleAlert size={15} aria-hidden="true" />}{taskStatus(detail.state).label}
+              </span>
+            </div>
             <div className="inline">{!terminal(detail.state) && <button disabled={busy} onClick={() => void action("cancel")}>取消测评</button>}{detail.report && <a className="primary button" href={`#report/${detail.report.id}`}>查看报告</a>}</div></div>
           <div className="execution-meta">
             <span>模型 <b>{detail.snapshot?.remote_model || "—"}</b></span>
-            <span>运行方式 <b>{detail.snapshot?.dataset_concurrency != null
+            <span>运行方式 <b>{performanceTask ? (agentx ? "AgentX 轨迹回放" : "普通推理") : <>{detail.snapshot?.dataset_concurrency != null
               ? (detail.snapshot.dataset_concurrency > 1 ? "并行" : "串行")
-              : (detail.datasets?.length === 1 ? "串行" : "待确认")} · 探索</b></span>
-            <span>创建时间 <b>{time(detail.created_at)}</b></span><span>状态更新时间 <b>{time(detail.updated_at)}</b></span><span>最近查询 <b>{lastRefresh ? new Date(lastRefresh).toLocaleTimeString("zh-CN") : "尚未刷新"}</b></span>
+              : (detail.datasets?.length === 1 ? "串行" : "待确认")} · 探索</>}</b></span>
+
             <span>资源 <b>{resourceLabel(detail.snapshot?.resource_kind)}</b></span>
-            <span>发布门禁 <b>不适用</b></span>
+            <span>创建时间 <b>{time(detail.created_at)}</b></span>
           </div>
-          <div className="tabs">{["执行进度", "监控", "配置快照"].map((name) => <button key={name} className={detailTab === name ? "active" : ""} onClick={() => setDetailTab(name)}>{name}</button>)}</div>
+          </header>
+          <div className="tabs run-detail-tabs" role="group" aria-label="任务详情视图">
+            {detailTabs.map(name => <button key={name} aria-pressed={activeTab === name}
+              className={activeTab === name ? "active" : ""} onClick={() => setDetailTab(name)}>{name}</button>)}
+          </div>
           {detail.execution_unresolved && <p className="notice" role="alert">执行状态待查证，资源占用和已有记录已保留，请勿重复提交。</p>}
-          {detailTab === "配置快照" ? <section data-testid="run-snapshot"><h3>本次配置快照</h3><dl className="detail-properties"><div><dt>执行参数</dt><dd>{detail.snapshot?.parameters ? Object.entries(detail.snapshot.parameters).map(([key, value]) => `${({output:"回答长度", concurrency:"并发数", temperature:"随机性", top_p:"候选范围", scope:"范围"} as Record<string,string>)[key] || key}：${String(value)}`).join("；") : "暂无信息"}</dd></div><div><dt>样本清单</dt><dd>{detail.snapshot?.manifest_id || "暂无信息"}</dd></div><div><dt>工具版本</dt><dd>{String(detail.snapshot?.tool?.revision || "暂无信息")}</dd></div><div><dt>在线 badcase 检测</dt><dd>{detail.snapshot?.online_badcase ? "开启（仅打标，不中断生成）" : "未启用"}</dd></div></dl><p className="muted">本次提交时冻结，后续配置修改不会影响历史任务。</p><dl className="detail-properties"><div><dt>模型</dt><dd>{detail.snapshot?.remote_model || "—"}</dd></div><div><dt>样本数</dt><dd>{detail.snapshot?.sample_count ?? "—"}</dd></div><div><dt>配置版本</dt><dd>{detail.snapshot?.config_version_id || "—"}</dd></div></dl><ManagementDrawer title="查看完整快照与校验值"><pre className="snapshot">{JSON.stringify(detail.snapshot, null, 2)}</pre></ManagementDrawer></section> : detailTab === "监控" ? (
-            <RunMonitor runId={detail.id} terminal={terminal(detail.state)} />
+          {activeTab === "配置快照" ? <section data-testid="run-snapshot"><h3>本次配置快照</h3>{performanceTask ? <div className="task-overview-stats">{workload}</div> : <><dl className="detail-properties"><div><dt>执行参数</dt><dd>{detail.snapshot?.parameters ? Object.entries(detail.snapshot.parameters).map(([key, value]) => `${({output:"回答长度", concurrency:"并发数", temperature:"随机性", top_p:"候选范围", scope:"范围"} as Record<string,string>)[key] || key}：${String(value)}`).join("；") : "暂无信息"}</dd></div><div><dt>样本清单</dt><dd>{detail.snapshot?.manifest_id || "暂无信息"}</dd></div><div><dt>工具版本</dt><dd>{String(detail.snapshot?.tool?.revision || "暂无信息")}</dd></div><div><dt>在线 badcase 检测</dt><dd>{detail.snapshot?.online_badcase ? "开启（仅打标，不中断生成）" : "未启用"}</dd></div></dl><p className="muted">本次提交时冻结，后续配置修改不会影响历史任务。</p><dl className="detail-properties"><div><dt>模型</dt><dd>{detail.snapshot?.remote_model || "—"}</dd></div><div><dt>样本数</dt><dd>{detail.snapshot?.sample_count ?? "—"}</dd></div><div><dt>配置版本</dt><dd>{detail.snapshot?.config_version_id || "—"}</dd></div></dl></>}<ManagementDrawer title="查看完整快照与校验值"><pre className="snapshot">{JSON.stringify(detail.snapshot, null, 2)}</pre></ManagementDrawer></section> : activeTab === "测评产物" ? (
+            <ExecutorFiles key={detail.id} runId={detail.id} currentRound={detail.current_round} />
+          ) : activeTab === "执行日志" ? (
+            <>
+            {detail.follow_up_enabled && <ExecutionRounds key={`rounds-${detail.id}`} runId={detail.id} state={detail.state} />}
+            <RunLog key={`log-${detail.id}`} runId={detail.id} datasets={[...new Set(detail.datasets?.map(d => d.dataset))]} />
+            <div className="detail-bottom-meta"><span data-testid="cleanup-state">资源清理：{cleanupStatus(detail.cleanup.state).label}</span>{["failed", "not_scheduled"].includes(detail.cleanup.state) && detail.report && <button disabled={busy} onClick={() => void action("cleanup")}>重试资源清理</button>}<ManagementDrawer title="任务标识与归档记录"><h3>状态记录</h3><ol>{detail.events?.map((event) => <li key={event.seq}>{time(event.created_at)} · {({ results_recovered: "结果恢复完成（未重跑）", accepted: "已接收", queued: "排队", preparing: "准备环境", running: "开始执行", aggregating: "汇总结果", completed: "执行完成", failed: "执行失败", cancelled: "取消确认", cancelling: "取消中", execution_unresolved: "结果待查证", execution_cleaned: "清理确认", execution_cleanup_pending: "等待清理" } as Record<string, string>)[event.type] || "状态变更"}</li>)}</ol><p>运行 ID：{detail.id}</p><CopyIdentifier value={detail.id} /><p>清理尝试：{detail.cleanup.attempt_count} 次</p><p data-testid="evaluation-validity">历史报告状态：{detail.report?.validity || "未归档"}</p><p>历史摘要不代表当前证据完整，成绩以报告核验结果为准。</p><pre className="snapshot" data-testid="evaluation-summary">{JSON.stringify(detail.report?.summary || {}, null, 2)}</pre></ManagementDrawer></div>
+            </>
+          ) : activeTab === "监控快照" ? (
+            <MonitorSnapshots key={detail.id} runId={detail.id} terminal={terminal(detail.state)} results={detail.datasets} />
           ) : <>
-            <section className="detail-progress">
-              <div className="spread"><b>测评执行状态</b><span>{taskStatus(detail.state).label} · {detail.datasets?.map(d => d.dataset).join("、") || "测评任务"}</span></div>
-              {detailError && <p className="notice" role="alert">当前展示为上次查询结果，状态可能过期；恢复连接后自动刷新。</p>}
-              {detail.state === "failed" && <p role="alert">执行失败。请查看下方 Case 的错误类别和证据，确认原因后再决定后续操作。<button className="link" onClick={() => document.getElementById("case-detail")?.scrollIntoView({ behavior: "smooth", block: "start" })}>定位失败记录</button></p>}
-              <RunProgress showSampleProgress={(detail.datasets?.length || 0) <= 1} runId={detail.id} terminal={terminal(detail.state)} state={detail.state} createdAt={detail.created_at} events={detail.events} stage={({ accepted: "已接收，等待调度", queued: "排队中", preparing: "准备执行环境", running: "测评执行中", aggregating: "收集结果与生成报告", completed: "执行结束", cancelling: "取消确认中，仍可能保留资源占用", cancelled: "取消已确认", failed: "执行失败" } as Record<string, string>)[detail.state] || "状态待确认"} />
-              {detail.cancel_requested_at && <p>取消请求：{time(detail.cancel_requested_at)}；以终止确认及清理状态为准。</p>}
-              <p className="muted">{detail.report ? "报告已归档，当前仅展示历史执行统计；成绩与证据完整性请查看报告。" : "报告尚未归档；工具进度来自监控观测，不代表评分结论。"}</p>
-              <p className="muted">执行成功与判分通过分别记录；Case 列表保留每次尝试，缺失值不补零。</p>
+            <section className="run-section run-summary" aria-label="执行摘要">
+              <RunProgress
+                action={!performanceTask && (detail.state === "failed" || Number(detail.report?.summary.failed_samples) > 0)
+                  && <button className="link" onClick={() => showCases("", "failed")}>查看失败样本</button>}
+                performanceTask={performanceTask} results={detail.datasets} runId={detail.id}
+                terminal={terminal(detail.state)} state={detail.state} stage={taskStatus(detail.state).label}
+                createdAt={detail.created_at} events={detail.events}
+              />
+              {!performanceTask && <dl className="task-overview-stats run-metric-cards" aria-label="样本与报告指标">
+                {([
+                  ["计划样本", detail.snapshot?.sample_count],
+                  ["执行成功", detail.report?.summary.successful_samples],
+                  ["执行失败", detail.report?.summary.failed_samples],
+                  ["缺测样本", detail.report?.summary.missing_samples],
+                  ["判分准确率", typeof detail.report?.summary.accuracy === "number" ? `${formatScore(detail.report.summary.accuracy)}%` : "—"],
+                  ["报告有效性", detail.report ? validityLabels[detail.report.validity] ?? "状态待确认" : "未生成"],
+                ] as const).map(([label, value]) => <div className="case-stat" key={label}>
+                  <dt>{label}</dt>
+                  <dd className={label === "执行失败" && Number(value) > 0 ? "failed-count" : undefined}>{String(value ?? "—")}</dd>
+                </div>)}
+              </dl>}
+              {detail.state === "cancelling" && <p className="notice" role="status">正在确认远端停止，资源仍保留占用。{detail.cancel_requested_at && ` 请求于 ${time(detail.cancel_requested_at)}`}</p>}
+              {(["failed", "pending", "running", "not_scheduled"].includes(detail.cleanup.state) ||
+                detail.datasets?.some(row => row.execution_environment?.state === "cleanup_pending")) &&
+                <p className="notice" role="status">资源清理待确认。
+                  <button className="link" onClick={() => setDetailTab("执行日志")}>查看清理状态</button></p>}
             </section>
-            <div className="task-overview-stats">{[["计划样本", detail.snapshot?.sample_count], ["执行成功", detail.report?.summary.successful_samples], ["执行失败", detail.report?.summary.failed_samples], ["缺测样本", detail.report?.summary.missing_samples], ["判分准确率", typeof detail.report?.summary.accuracy === "number" ? `${formatScore(detail.report.summary.accuracy)}%` : "—"], ["报告有效性", detail.report?.validity || "—"]].map(([label, value]) => <div className="case-stat" key={String(label)}><span>{String(label)}</span><strong>{value === undefined || value === null ? "—" : String(value)}</strong></div>)}</div>
-            {!!detail.datasets?.length && <section className="card stack" aria-label="数据集执行结果"><h3>数据集执行结果</h3><TableWrap><table><thead><tr><th>数据集</th><th>状态</th><th>已归档样本</th><th>准确率</th><th>耗时</th><th>失败原因</th></tr></thead><tbody>{detail.datasets.map(d => <tr key={d.id}><td>{d.dataset}{" "}<button className="link" type="button" onClick={() => { setCaseDataset({ runId: detail.id, dataset: d.dataset }); document.getElementById("case-detail")?.scrollIntoView({ block: "start" }); }}>查看 Case</button>{d.execution_environment && <DatasetEnvironment environment={d.execution_environment} />}</td><td>{datasetStatus(d.state).label}<small>{datasetProgress(d.summary)}</small></td><td>{String(d.summary?.observed_cases ?? "—")} / {String(d.summary?.expected_cases ?? d.selected_cases ?? "—")}</td><td>{typeof d.summary?.accuracy === "number" ? `${formatScore(d.summary.accuracy)}%` : "—"}</td><td>{formatDuration(d.actual_duration_sec)}</td><td>{String(d.summary?.diagnostic ?? d.summary?.reason ?? "—")}</td></tr>)}</tbody></table></TableWrap><p className="muted">各数据集历史执行摘要独立展示，不生成跨数据集综合分；成绩有效性以归档证据核验为准。</p>{detail.dataset_report && <ManagementDrawer title="数据集报告与证据"><p>读取归档对象时核验哈希；不能读取时不以历史摘要替代。</p><button onClick={() => void apiGet(`/evaluation-tasks/${detail.id}/report`).then(setReportEvidence).catch(() => setMessage("报告证据读取或完整性校验失败"))}>读取归档报告</button>{reportEvidence != null && <pre className="snapshot">{JSON.stringify(reportEvidence, null, 2)}</pre>}</ManagementDrawer>}</section>}
+            {performanceTask ? <section className="run-section"><h2>性能负载与执行记录</h2>
+              <div className="task-overview-stats">{workload}
+                {typeof summary?.total_requests === "number" && <div className="case-stat"><span>归档请求数</span><strong>{summary.total_requests}</strong></div>}
+                {typeof summary?.successful_requests === "number" && <div className="case-stat"><span>成功请求数</span><strong>{summary.successful_requests}</strong></div>}
+              </div>
+              {detail.datasets?.map(d => <p key={d.id}><b>{d.dataset}</b> · {datasetStatus(d.state).label} · {formatDuration(d.actual_duration_sec)}</p>)}
+              {detail.report && <a className="link" href={`#report/${detail.report.id}`}>查看性能指标和原生 CSV</a>}
+            </section> : <>
+            {!!detail.datasets?.length && <section className="run-section" aria-label="数据集执行结果">
+              <div className="spread"><h2>数据集执行结果</h2>
+                {detail.dataset_report && <ManagementDrawer title="数据集报告与证据">
+                  <button onClick={() => void apiGet(`/evaluation-tasks/${detail.id}/report`).then(setReportEvidence).catch(() => setMessage("报告证据读取或完整性校验失败"))}>读取归档报告</button>
+                  {reportEvidence != null && <pre className="snapshot">{JSON.stringify(reportEvidence, null, 2)}</pre>}
+                </ManagementDrawer>}
+              </div>
+              <TableWrap><table><thead><tr><th>数据集</th><th>执行状态</th><th>已归档样本</th><th>准确率</th><th>耗时</th><th>操作</th></tr></thead>
+                <tbody>{detail.datasets.map(d => {
+                  const reason = d.summary?.diagnostic || d.summary?.reason;
+                  return <tr key={d.id}>
+                    <td><b>{d.dataset}</b></td>
+                    <td><span className={`run-status ${datasetStatus(d.state).tone}`}>{datasetStatus(d.state).label}</span>
+                      {Boolean(reason) && <span className="dataset-diagnostic">{String(reason)}</span>}
+                      {datasetSampleProgress(d)?.stale && <span className="dataset-diagnostic">样本观测已过期</span>}
+                    </td>
+                    <td>{String(d.summary?.observed_cases ?? "—")} / {String(d.summary?.expected_cases ?? d.selected_cases ?? "—")}</td>
+                    <td>{typeof d.summary?.accuracy === "number" ? `${formatScore(d.summary.accuracy)}%` : "—"}</td>
+                    <td>{formatDuration(d.actual_duration_sec)}</td>
+                    <td><button className="link" onClick={() => showCases(d.dataset)}>查看样本</button></td>
+                  </tr>;
+                })}</tbody>
+              </table></TableWrap>
+            </section>}
             {detail.datasets?.some(d => d.summary?.recovery_report_id) && <p className="notice">本任务已从同次执行的原始产物恢复评分与归档；原失败历史保留，未重新调用模型。正式成绩见关联报告。</p>}
-            <section id="case-detail" data-testid="case-detail">
-              {detail.follow_up_enabled && <ExecutionRounds key={detail.id} runId={detail.id} state={detail.state} />}
-              <CaseHistory key={`${detail.id}:${terminal(detail.state)}:${caseDataset?.runId === detail.id ? caseDataset.dataset : ""}`} initialRun={detail.id} selectedDataset={caseDataset?.runId === detail.id ? caseDataset.dataset : detail.datasets?.[0]?.dataset} showPending={detail.follow_up_enabled && (detail.state === "failed" || detail.state === "cancelled")} datasets={detail.datasets?.map(d => d.dataset) ?? []}
+            <section id="case-detail" ref={caseSection} tabIndex={-1} className="run-section" data-testid="case-detail" aria-label="样本执行记录">
+              <CaseHistory key={`${detail.id}:${terminal(detail.state)}`} initialRun={detail.id} taskView filterRequest={caseFilter} showPending={detail.follow_up_enabled && (detail.state === "failed" || detail.state === "cancelled")} datasets={detail.datasets?.map(d => d.dataset) ?? []}
+                onBatchRetry={detail.follow_up_enabled && terminal(detail.state) ? cases => setFollowUp({ runId: detail.id, cases }) : undefined}
                 onRetry={detail.follow_up_enabled && terminal(detail.state) ? (dataset_key, sample_id) => setFollowUp({
                   runId: detail.id, target: { dataset_key, sample_id },
                 }) : undefined} />
             </section>
-            <div className="detail-bottom-meta"><span data-testid="cleanup-state">资源清理：{cleanupStatus(detail.cleanup.state).label}</span>{["failed", "not_scheduled"].includes(detail.cleanup.state) && detail.report && <button disabled={busy} onClick={() => void action("cleanup")}>重试资源清理</button>}<ManagementDrawer title="任务标识与归档记录"><h3>状态记录</h3><ol>{detail.events?.map((event) => <li key={event.seq}>{time(event.created_at)} · {({ results_recovered: "结果恢复完成（未重跑）", accepted: "已接收", queued: "排队", preparing: "准备环境", running: "开始执行", aggregating: "汇总结果", completed: "执行完成", failed: "执行失败", cancelled: "取消确认", cancelling: "取消中", execution_unresolved: "结果待查证", execution_cleaned: "清理确认", execution_cleanup_pending: "等待清理" } as Record<string, string>)[event.type] || "状态变更"}</li>)}</ol><p>运行 ID：{detail.id}</p><CopyIdentifier value={detail.id} /><p>清理尝试：{detail.cleanup.attempt_count} 次</p><p data-testid="evaluation-validity">历史报告状态：{detail.report?.validity || "未归档"}</p><p>历史摘要不代表当前证据完整，成绩以报告核验结果为准。</p><pre className="snapshot" data-testid="evaluation-summary">{JSON.stringify(detail.report?.summary || {}, null, 2)}</pre></ManagementDrawer></div>
+            </>}
+
           </>}
         </article>
       )}
       {followUp && <FollowUpConfirmation
-        key={JSON.stringify([followUp.runId, followUp.target])} {...followUp}
+        key={JSON.stringify([followUp.runId, followUp.target, followUp.cases])} {...followUp}
         onClose={() => setFollowUp(undefined)} onAccepted={() => {
           const acceptedRun = followUp.runId;
           setFollowUp(undefined);

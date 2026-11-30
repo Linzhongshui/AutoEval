@@ -9,11 +9,18 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from collections import deque
 from datetime import UTC, datetime
 from pathlib import Path
 
 PLANNER_REVISION = "0ee9abf49a57c5accc62df8900693cdcea88ea9a"
 ADAPTOR_REVISION = "955089ab32ef696c231d628f5ad0d9da28f430c4"
+
+
+if __package__:
+    from . import performance_adapter
+else:
+    import performance_adapter
 
 
 def installed_revision(distribution):
@@ -80,7 +87,7 @@ def check_tool_environment(config):
         return result.returncode == 0
 
 
-def check_task_selection(config):
+def check_task_selection(config, mount_targets=()):
     params = config["params"]
     selection = {
         key: params[key]
@@ -93,11 +100,15 @@ def check_task_selection(config):
         "from harbor.models.job.config import DatasetConfig; "
         "d=json.loads(sys.argv[1]);d['path']=Path(d['path']); "
         "tasks=asyncio.run(DatasetConfig(**d).get_task_configs(disable_verification=False)); "
-        "assert tasks, 'No tasks selected'"
+        "assert tasks, 'No tasks selected'; "
+        "roots=[Path(p).resolve(strict=True) for p in json.loads(sys.argv[2])]; "
+        "assert not roots or all(any(Path(t.path).resolve(strict=True).is_relative_to(r) "
+        "for r in roots) for t in tasks), 'Task outside registered mounts'"
     )
     return (
         subprocess.run(
-            [params.get("python_executable") or sys.executable, "-c", code, json.dumps(selection)],
+            [params.get("python_executable") or sys.executable, "-c", code,
+             json.dumps(selection), json.dumps(mount_targets)],
             capture_output=True,
             check=False,
             timeout=5,
@@ -106,10 +117,92 @@ def check_task_selection(config):
     )
 
 
+def check_accuracy_mounts(params, targets):
+    """Read the data file selected by the locked AISBench config inside a declared mount."""
+    from autoeval_adaptor.discovery import resolve_dataset
+    from autoeval_adaptor.errors import DiscoveryError
+
+    root = Path(params["ais_bench_root"])
+    try:
+        refs = [resolve_dataset(root, name) for name in params["datasets"]]
+    except DiscoveryError:
+        return False
+    code = r"""
+import csv, importlib, itertools, json, pathlib, re, sys
+root, refs, mounts, selection = json.loads(sys.argv[1])
+sys.path.insert(0, root)
+from ais_bench.benchmark.datasets.utils.datasets import get_data_path
+last = re.fullmatch(r"\[\d+:(\d+)\]", selection or "")
+required = int(last.group(1)) if last else 1
+csv.field_size_limit(2**31 - 1)
+for module, variable in refs:
+    rows = getattr(importlib.import_module(module), variable)
+    if not rows:
+        sys.exit(1)
+    for row in rows:
+        path = pathlib.Path(get_data_path(row["path"]))
+        if path.is_dir() and row.get("name"):
+            path = path / row["name"]
+        path = path.resolve(strict=True)
+        if not any(path.is_relative_to(pathlib.Path(m).resolve()) for m in mounts):
+            sys.exit(1)
+        with path.open(encoding="utf-8-sig", newline="") as source:
+            records = csv.reader(source, delimiter="\t" if path.suffix.lower() == ".tsv" else ",")
+            next(records, None)
+            if sum(1 for _ in itertools.islice(records, required)) != required:
+                sys.exit(1)
+"""
+    inputs = [str(root), [(ref.module, ref.variable) for ref in refs], targets,
+              params.get("dataset_test_range")]
+    return subprocess.run(
+        [params.get("python_executable") or sys.executable, "-c", code, json.dumps(inputs)],
+        capture_output=True, check=False, timeout=40,
+    ).returncode == 0
+
+
+def harbor_revision_matches(params, expected):
+    # Resolve the module using the interpreter actually selected for the Agent task.
+    script = """
+import importlib.metadata as md, json, pathlib, subprocess, sys
+import harbor
+module = pathlib.Path(harbor.__file__).resolve()
+checkout = next((p for p in module.parents if (p / ".git").exists()), None)
+git = ["git", "-c", "safe.directory=" + str(checkout), "-C", str(checkout)]
+if checkout and subprocess.run(git + ["ls-files", "--error-unmatch", str(module.relative_to(checkout))],
+                               capture_output=True).returncode == 0:
+    actual = subprocess.check_output(git + ["rev-parse", "HEAD"], text=True).strip()
+else:
+    package = md.distribution("harbor")
+    assert module.parent == pathlib.Path(package.locate_file("harbor")).resolve()
+    actual = json.loads(package.read_text("direct_url.json") or "{}").get("vcs_info", {}).get("commit_id")
+sys.exit(0 if actual == sys.argv[1] else 1)
+"""
+    return subprocess.run(
+        [params.get("python_executable") or sys.executable, "-c", script, expected],
+        capture_output=True, timeout=10, check=False,
+    ).returncode == 0
+
+
 def inspect_dataset(task, *, networks, validated):
     config = task["compilation"]["config"]
     params = config["params"]
     runtime = task["compilation"].get("runtime_config", {})
+    if config["subcommand"] in {"llm_perf", "agentx"} and params.get("kind") in {"agentx", "inference"}:
+        reasons = []
+        revision = None
+        try:
+            revision = verify_tool(task)
+            if task["compilation"]["adaptor_revision"] != performance_adapter.adapter_digest():
+                raise ValueError("performance_adapter_mismatch")
+            performance_adapter.check_environment(params)
+        except (ValueError, ImportError, OSError, subprocess.SubprocessError):
+            reasons.append("performance_environment_unavailable")
+        return {
+            "task_id": task["task_id"], "dataset": task["dataset"],
+            "tool_root": params["ais_bench_root"], "data_path": params.get("corpus_path", params["tokenizer_path"]),
+            "tool_revision": revision, "expected_tool_revision": task["tool"]["revision"],
+            "blocking_reasons": reasons, "warnings": [],
+        }
     data_path = (
         runtime.get("datasets_dir")
         if config["subcommand"] == "llm_accuracy"
@@ -120,21 +213,29 @@ def inspect_dataset(task, *, networks, validated):
         reasons.append("dataset_path_missing")
     elif not Path(data_path).is_dir():
         reasons.append("dataset_path_unavailable")
-    if task["dataset"] in {"DeepSWE", "AutomationBench"} and not networks:
-        reasons.append("harbor_network_unavailable")
     try:
         tool_revision = verify_tool(task)
     except (KeyError, OSError, ValueError, subprocess.SubprocessError):
         tool_revision = None
         reasons.append("tool_identity_mismatch")
+    if not reasons and task.get("accuracy_mounts"):
+        try:
+            if not check_accuracy_mounts(params, task["accuracy_mounts"]):
+                reasons.append("dataset_mount_content_mismatch")
+        except (ImportError, OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+            reasons.append("dataset_mount_content_mismatch")
     if not reasons and config.get("subcommand") == "harbor_agent":
         try:
-            if not check_tool_environment(config):
+            if task.get("harbor_revision") and not harbor_revision_matches(params, task["harbor_revision"]):
+                reasons.append("harbor_revision_mismatch")
+            elif not check_tool_environment(config):
                 reasons.append("tool_environment_preflight_failed")
-            elif not check_task_selection(config):
+            elif not check_task_selection(config, task.get("harbor_mounts", ())):
                 reasons.append("task_selection_preflight_failed")
         except (OSError, ValueError, subprocess.SubprocessError):
             reasons.append("tool_environment_preflight_unavailable")
+    if task["dataset"] in {"DeepSWE", "AutomationBench"} and not networks:
+        reasons.append("harbor_network_unavailable")
     return {
         "task_id": task["task_id"],
         "dataset": task["dataset"],
@@ -188,13 +289,14 @@ def preflight(tasks=None):
                 // 1024**2,
             ),
         )
-    validated = set(os.environ.get("AE_VALIDATED_DATASETS", "").split(","))
+    validated = {name.strip() for name in os.environ.get("AE_VALIDATED_DATASETS", "").split(",")}
     checks = (
         [inspect_dataset(task, networks=networks, validated=validated) for task in tasks]
         if tasks is not None
         else []
     )
     if tasks is None:
+        # A probe without a task selection reports only previously declared capabilities.
         supported = [
             d
             for d in ["GPQA", "MMMU-Pro", "DeepSWE"]
@@ -203,13 +305,12 @@ def preflight(tasks=None):
     else:
         supported = sorted({c["dataset"] for c in checks if not c["blocking_reasons"]})
     blockers = []
+    if tasks and all(t["compilation"]["config"]["params"].get("kind") in {"agentx", "inference"} for t in tasks):
+        adaptor_ready = all(t["compilation"]["adaptor_revision"] == performance_adapter.adapter_digest() for t in tasks)
+        versions["adaptor"] = {"actual": performance_adapter.adapter_digest(), "expected": tasks[0]["compilation"]["adaptor_revision"]}
     if not adaptor_ready:
         blockers.append("adaptor_revision_mismatch")
-    selection_ready = (
-        bool(supported)
-        if tasks is None
-        else len(supported) == len({task["dataset"] for task in tasks})
-    )
+    selection_ready = bool(supported) and all(not check["blocking_reasons"] for check in checks)
     if not selection_ready:
         blockers.append("no_supported_datasets")
     return {
@@ -277,7 +378,10 @@ def validate_spec(spec):
             "credential",
         }.issubset(spec):
             raise ValueError("Unknown adaptor fields")
-        if spec["compilation"]["adaptor_revision"] != ADAPTOR_REVISION:
+        config = spec["compilation"].get("config", {})
+        perf = config.get("subcommand") in {"agentx", "llm_perf"} and config.get("params", {}).get("kind") in {"agentx", "inference"}
+        revision = performance_adapter.adapter_digest() if perf else ADAPTOR_REVISION
+        if spec["compilation"]["adaptor_revision"] != revision:
             raise ValueError("Unpinned adaptor")
         if "skip_aisbench_warmup" in spec and (
             spec["skip_aisbench_warmup"] is not True
@@ -351,7 +455,7 @@ def controlled_failure_reason(spec, exc):
         for value in ("http 400", "http 404", "http 405", "http 415", "http 422", "json")
     ):
         return "probe_protocol_incompatible"
-    if "请求失败" in message:
+    if "璇锋眰澶辫触" in message:
         return "probe_connection_failed"
     return "remote_probe_failed"
 
@@ -417,6 +521,63 @@ def collect_terminal_harbor_trials(output, credential):
         output, {"cases": candidates}, 8 * 1024 * 1024, credential, include_trajectories=False
     )
     return [case["harbor_artifact"] for case in candidates]
+
+
+def harbor_details(output, credential):
+    """Index the native details tree separately from scoring and trajectory evidence."""
+    import stat
+
+    if __package__:
+        from .debug_files import LIMIT, permitted, text_preview
+    else:
+        from debug_files import LIMIT, permitted, text_preview
+
+    if not output.is_dir() or output.is_symlink():
+        return []
+    entries = []
+    budget = 1024 * 1024
+    for directory, dirs, names, parent in os.fwalk(output, follow_symlinks=False):
+        dirs.sort()
+        relative = Path(directory).relative_to(output)
+        if "details" not in relative.parts:
+            continue
+        for name in sorted(names):
+            path = (relative / name).as_posix()
+            if credential and credential in path:
+                continue
+            if any(ord(c) < 32 or c == chr(92) for c in path):
+                continue
+            try:
+                info = os.stat(name, dir_fd=parent, follow_symlinks=False)
+                entry = {"path": path, "size": info.st_size}
+                entries.append(entry)
+                if not (
+                    stat.S_ISREG(info.st_mode)
+                    and info.st_nlink == 1
+                    and info.st_size <= min(budget, LIMIT)
+                    and all(permitted(part) for part in (relative / name).parts)
+                ):
+                    continue
+                fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+                with os.fdopen(fd, "rb") as stream:
+                    opened = os.fstat(fd)
+                    if not os.path.samestat(info, opened) or opened.st_nlink != 1:
+                        continue
+                    raw = stream.read(LIMIT + 1)
+                if len(raw) != info.st_size or b"\0" in raw:
+                    continue
+                text = raw.decode("utf8")
+                if credential:
+                    text = text.replace(credential, "[REDACTED]")
+                preview = text_preview(text, 0, len(raw), len(raw))
+                if preview["state"] == "text":
+                    cost = len(json.dumps(preview["content"]).encode())
+                    if cost <= budget:
+                        entry["content"] = preview["content"]
+                        budget -= cost
+            except (OSError, UnicodeError):
+                continue
+    return entries
 
 
 def attach_harbor_evidence(output, result, budget, credential=None, *, include_trajectories=True):
@@ -528,11 +689,13 @@ def scope_harbor_compose(folder, environment):
 
 
 class OnlineBadcaseObserver:
-    """Incrementally read ``online_badcase`` tags from this job's predictions.
+    """Incrementally read ``online_badcase`` tags for the frozen accuracy slice.
 
+    Only records from the contracted dataset and the frozen tool cases are
+    counted: native slice indices are mapped back to the frozen sample
+    identifiers, so a ``[4:6]`` slice reports the same samples as the manifest.
     The observer is read-only and bounded: it never raises into the execution
-    loop, never touches model requests, and only returns counters plus a short
-    list of the most recent hits.
+    loop, never touches model requests, and keeps only the most recent hits.
     """
 
     DETAIL_LIMIT = 20
@@ -547,12 +710,16 @@ class OnlineBadcaseObserver:
         "max_out_len_hit",
     )
 
-    def __init__(self, output, model_abbr):
+    def __init__(self, output, contract):
         self.output = Path(output)
-        self.model_abbr = str(model_abbr)
+        self.model_abbr = str(contract["model_abbr"])
+        self.dataset_abbr = str(contract["dataset_abbr"])
+        self.sample_ids = dict(contract["sample_ids"])
+        # Native index -> frozen tool case id; absent when the slice starts at 0.
+        self.slice_map = dict(contract.get("slice_index_to_tool_id") or {})
         self._files = {}
         self._seen = set()
-        self._details = []
+        self._details = deque(maxlen=self.DETAIL_LIMIT)
 
     def poll(self):
         # AISBench writes into a timestamped run directory below the work dir.
@@ -572,14 +739,20 @@ class OnlineBadcaseObserver:
             "max_out_len_hits": 0,
             "wasted_chars": 0,
             "wasted_ms": 0,
+            "wasted_ms_samples": 0,
         }
         for state in self._files.values():
             for key in totals:
                 totals[key] += state[key]
+        if not totals["wasted_ms_samples"]:
+            # No record carried a duration; report absence instead of a fake zero.
+            totals["wasted_ms"] = None
+        else:
+            totals["wasted_ms"] = round(totals["wasted_ms"], 1)
         return {
             "enabled": True,
             **totals,
-            "details": list(self._details[-self.DETAIL_LIMIT :]),
+            "details": list(self._details),
         }
 
     def _new_state(self):
@@ -590,13 +763,14 @@ class OnlineBadcaseObserver:
             "max_out_len_hits": 0,
             "wasted_chars": 0,
             "wasted_ms": 0,
+            "wasted_ms_samples": 0,
         }
 
     def _reset(self):
         """A rewritten predictions file invalidates offsets and dedupe state."""
         self._files = {}
         self._seen = set()
-        self._details = []
+        self._details.clear()
 
     def _read(self, path):
         key = str(path)
@@ -635,10 +809,15 @@ class OnlineBadcaseObserver:
             badcase = row.get("online_badcase")
             if not isinstance(badcase, dict):
                 continue
-            case_id = str(row.get("id"))
-            if case_id in self._seen:
+            if row.get("data_abbr") != self.dataset_abbr:
                 continue
-            self._seen.add(case_id)
+            native_id = str(row.get("id"))
+            sample_id = self.sample_ids.get(self.slice_map.get(native_id, native_id))
+            if sample_id is None:
+                continue
+            if sample_id in self._seen:
+                continue
+            self._seen.add(sample_id)
             state["hits"] += 1
             if badcase.get("aborted") is True:
                 state["aborted"] += 1
@@ -646,9 +825,10 @@ class OnlineBadcaseObserver:
                 state["max_out_len_hits"] += 1
             state["wasted_chars"] += self._wasted_chars(badcase)
             wasted_ms = badcase.get("wasted_ms")
-            if isinstance(wasted_ms, int) and not isinstance(wasted_ms, bool):
+            if isinstance(wasted_ms, (int, float)) and not isinstance(wasted_ms, bool):
                 state["wasted_ms"] += max(0, wasted_ms)
-            self._details.append(self._detail(case_id, badcase))
+                state["wasted_ms_samples"] += 1
+            self._details.append(self._detail(sample_id, native_id, badcase))
 
     @staticmethod
     def _wasted_chars(badcase):
@@ -664,8 +844,10 @@ class OnlineBadcaseObserver:
         repeat = badcase.get("repeat_chars")
         return repeat if isinstance(repeat, int) and not isinstance(repeat, bool) else 0
 
-    def _detail(self, case_id, badcase):
-        detail = {"case_id": case_id[:64]}
+    def _detail(self, sample_id, native_id, badcase):
+        detail = {"case_id": sample_id[:64]}
+        if native_id != sample_id:
+            detail["native_case_id"] = native_id[:64]
         for key in self.DETAIL_FIELDS:
             value = badcase.get(key)
             if key in {"aborted", "max_out_len_hit"}:
@@ -673,16 +855,61 @@ class OnlineBadcaseObserver:
                     detail[key] = value
             elif isinstance(value, bool):
                 continue
-            elif isinstance(value, int):
+            elif isinstance(value, int) or (key == "wasted_ms" and isinstance(value, float)):
                 detail[key] = value
             elif isinstance(value, str):
                 detail[key] = value[:64]
         return detail
 
 
+def capture_tool_log(proc, log, credential, publish):
+    """Drain combined tool output while publishing progress on a two-second cadence."""
+    import selectors
+    import time
+
+    pending = b""
+    key = credential.encode()
+    due = time.monotonic()
+    with proc.stdout as stream, selectors.DefaultSelector() as selector:
+        selector.register(stream, selectors.EVENT_READ)
+        while True:
+            now = time.monotonic()
+            if now >= due:
+                publish()
+                due = now + 2
+            if not selector.select(max(0, due - now)):
+                if proc.poll() is not None:
+                    break
+                continue
+            chunk = os.read(stream.fileno(), 65536)
+            if not chunk:
+                break
+            data = pending + chunk
+            pieces = data.split(key) if key else [data]
+            if len(pieces) > 1:
+                log.write(b"[REDACTED]".join(pieces[:-1]) + b"[REDACTED]")
+            tail = pieces[-1]
+            # Keep only a suffix which could complete the credential on the next read.
+            i = tail.find(key[:1], max(0, len(tail) - len(key) + 1)) if key else -1
+            while i >= 0 and not key.startswith(tail[i:]):
+                i = tail.find(key[:1], i + 1)
+            cut = len(tail) if i < 0 else i
+            log.write(tail[:cut])
+            log.flush()
+            pending = tail[cut:]
+        if pending:
+            log.write(b"[REDACTED]")
+        while proc.poll() is None:
+            publish()
+            time.sleep(2)
+
+
 def execute(folder, spec):
     validate_spec(spec)
-    secret_path = folder / "credential.json"
+    private = folder
+    if folder.parent == Path("/var/lib/autoeval/artifacts"):
+        private = Path("/tmp") / ("autoeval-private-" + folder.name)
+    secret_path = private / "credential.json"
     key = json.loads(secret_path.read_text())["value"]
     try:
         if spec["kind"] == "planner_plan":
@@ -761,6 +988,10 @@ def execute(folder, spec):
                 }
             finally:
                 probe_module._run_level = original_level
+        config = spec["compilation"]["config"]
+        if config["subcommand"] in {"agentx", "llm_perf"} and config["params"].get("kind") in {"agentx", "inference"}:
+            verify_tool(spec)
+            return performance_adapter.execute(config["params"], folder, key)
         if installed_revision("autoeval-benchmark-adaptor") != ADAPTOR_REVISION:
             raise ValueError("Adaptor revision mismatch")
         verify_tool(spec)
@@ -772,9 +1003,7 @@ def execute(folder, spec):
         output = folder / "output"
         output.mkdir(exist_ok=True)
         config["params"]["work_dir"] = str(output)
-        config_path = folder / "private-config.json"
-        config_path.write_text(json.dumps(config))
-        config_path.chmod(0o600)
+        config_path = private / "private-config.json"
         command = ["autoeval-adaptor", "--config", str(config_path)]
         runtime = spec["compilation"].get("runtime_config", {})
         if set(runtime) - {"execution", "datasets_dir", "container_name"}:
@@ -809,6 +1038,24 @@ def execute(folder, spec):
                     f"    install(GenInferencer, {str(folder / 'sample-dispatch')!r}, {contract!r})\n"
                 )
         if config.get("subcommand") == "harbor_agent":
+            params = config["params"]
+            if (
+                params.get("agent_name") == "mini-swe-agent"
+                and not params.get("agent_import_path")
+                and params.get("dataset_abbr") == "harbor_deepswe-v1.1"
+                and params.get("api_base")
+            ):
+                # Harbor also consumes the model name before constructing the installed agent.
+                if params.get("model_names"):
+                    params["model_names"] = [
+                        f"openai/{name}" if name and "/" not in name else name
+                        for name in params["model_names"]
+                    ]
+                environment["LITELLM_LOCAL_MODEL_COST_MAP"] = "True"
+                params["agent_env"] = {
+                    **(params.get("agent_env") or {}),
+                    "LITELLM_LOCAL_MODEL_COST_MAP": "True",
+                }
             harbor_contract = spec.get("harbor_dispatch_contract")
             if harbor_contract:
                 with (compatibility / "sitecustomize.py").open("a", encoding="utf-8") as stream:
@@ -834,7 +1081,9 @@ def execute(folder, spec):
             if config.get("subcommand") == "harbor_agent":
                 agent_env = config["params"].setdefault("agent_env", {})
                 agent_env["NO_PROXY"] = agent_env["no_proxy"] = bypass
-                config_path.write_text(json.dumps(config))
+        with config_path.open("w", encoding="utf-8") as stream:
+            config_path.chmod(0o600)
+            json.dump(config, stream)
         environment["PYTHONPATH"] = (
             os.pathsep.join(
                 [str(compatibility), str(Path(__file__).parent), environment.get("PYTHONPATH", "")]
@@ -842,11 +1091,11 @@ def execute(folder, spec):
         )
         generation_kwargs = config["params"].get("generation_kwargs")
         observer = (
-            OnlineBadcaseObserver(output, config["params"]["abbr"])
+            OnlineBadcaseObserver(output, contract)
             if config.get("subcommand") == "llm_accuracy"
             and isinstance(generation_kwargs, dict)
-            and isinstance(config["params"].get("abbr"), str)
             and generation_kwargs.get("online_badcase")
+            and contract
             else None
         )
         progress = {
@@ -863,7 +1112,11 @@ def execute(folder, spec):
 
         start = datetime.now(UTC).timestamp()
         with (folder / "tool.log").open("wb") as log:
-            proc = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, env=environment)
+            retained = private != folder
+            proc = subprocess.Popen(
+                command, stdout=subprocess.PIPE if retained else log,
+                stderr=subprocess.STDOUT, env=environment,
+            )
 
             def publish(final=False):
                 value = dict(progress, observed_at=datetime.now(UTC).isoformat())
@@ -894,12 +1147,17 @@ def execute(folder, spec):
                 temporary.write_text(json.dumps(value))
                 temporary.replace(folder / "progress.json")
 
-            while proc.poll() is None:
-                publish()
-                time.sleep(2)
+            if retained:
+                capture_tool_log(proc, log, key, publish)
+            else:
+                while proc.poll() is None:
+                    publish()
+                    time.sleep(2)
             completed = subprocess.CompletedProcess(command, proc.returncode)
             publish(final=True)
-        diagnostic = (folder / "tool.log").read_bytes()[-12000:].decode("utf-8", errors="replace")
+        with (folder / "tool.log").open("rb") as stream:
+            stream.seek(max(0, stream.seek(0, os.SEEK_END) - 12000))
+            diagnostic = stream.read(12000).decode("utf-8", errors="replace")
         if key:
             diagnostic = diagnostic.replace(key, "[REDACTED]")
         result, size = read_unified_result(output, key)
@@ -918,14 +1176,28 @@ def execute(folder, spec):
             result_diagnostic = None
         return {
             "unified_result": result,
+            **(
+                {"harbor_details": harbor_details(output, key)}
+                if config.get("subcommand") == "harbor_agent"
+                else {}
+            ),
             "native_files": native_files,
             "case_contract": contract,
             "tool_exit_code": completed.returncode,
             "diagnostic": result_diagnostic,
         }
+    except Exception:
+        # A tool can leave completed trials without producing a valid unified result.
+        if spec.get("compilation", {}).get("config", {}).get("subcommand") == "harbor_agent":
+            details = harbor_details(folder / "output", key)
+            if details:
+                with tempfile.NamedTemporaryFile(mode="w", dir=folder, delete=False) as stream:
+                    json.dump({"harbor_details": details}, stream)
+                Path(stream.name).replace(folder / "result.json")
+        raise
     finally:
         secret_path.unlink(missing_ok=True)
-        (folder / "private-config.json").unlink(missing_ok=True)
+        (private / "private-config.json").unlink(missing_ok=True)
 
 
 if __name__ == "__main__":

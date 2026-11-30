@@ -6,6 +6,7 @@ export type { Param };
 export type Config = components["schemas"]["ConfigListItem"];
 
 export type Target = {
+  service_kind?: "local" | "official" | null;
   service_name?: string;
   id: string;
   remote_model: string;
@@ -15,7 +16,9 @@ export type Target = {
   default_config_version_id: string | null;
 };
 
-export type Resource = { id: string; binding_key: string; host?: string; port?: number; native_tool_root?: string | null };
+export type NodeRegistration = Pick<components["schemas"]["SSHNodeView"],
+  "display_name" | "legacy_ids" | "shared_image" | "datasets">;
+export type Resource = NodeRegistration & { id: string; binding_key: string; username?: string; host?: string; port?: number; fingerprint?: string; auth_kind?: string; native_tool_root?: string | null };
 
 export type Profile = {
   provenance?: Record<string, { url?: string | null; revision?: string | null; sha256?: string | null }>;
@@ -31,16 +34,7 @@ export type Profile = {
   data?: Record<string, Record<string, Param>>;
 };
 
-export type Run = {
-  follow_up_enabled?: boolean;
-  report_id?: string | null;
-  id: string;
-  state: string;
-  remote_model?: string;
-  resource_kind?: string;
-  created_at: string;
-  datasets?: string[];
-};
+export type Run = components["schemas"]["TaskListItem"];
 
 export type RunSnapshot = {
   sha256: string;
@@ -49,8 +43,12 @@ export type RunSnapshot = {
   target_id: string;
   remote_model: string;
   resource_kind: string;
-  sample_count: number;
+  sample_count: number | null;
   dataset_concurrency?: number;
+  dataset_configurations?: {
+    config?: { subcommand?: string; params?: Record<string, unknown> };
+    tool?: { revision?: string };
+  }[];
   parameters: Record<string, unknown>;
   manifest_id: string;
   manifest_sha256: string;
@@ -71,7 +69,9 @@ export type DatasetResult = {
   actual_duration_sec?: number | null;
 };
 
-export type RunDetail = Omit<Run, "datasets"> & {
+export type RunDetail = Pick<Run, "id" | "state" | "created_at"> & {
+  follow_up_enabled?: boolean;
+  current_round?: number;
   datasets?: DatasetResult[];
   dataset_report?: { datasets?: DatasetResult[] } | null;
   updated_at?: string;

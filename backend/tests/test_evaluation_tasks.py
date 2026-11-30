@@ -19,6 +19,7 @@ from autoeval.catalog.registry import Asset, AssetVersion
 from autoeval.entrypoints.api import create_app
 from autoeval.evaluation.evaluation_tasks import SubmitTask
 from autoeval.evaluation.models import DatasetExecution, DatasetExecutionEnvironment
+from autoeval.evaluation.sample_progress import planned_sample_count
 from autoeval.infrastructure.config import get_settings
 from autoeval.infrastructure.models import Base, EvaluationRun, Outbox, RunSnapshot
 from autoeval.planning import PlanInput, PlanningJob
@@ -71,6 +72,38 @@ def test_four_dataset_concurrency(request_model):
     assert request_model(**body).dataset_concurrency == 4
     with pytest.raises(ValidationError):
         request_model(**{**body, "dataset_concurrency": 0})
+
+
+@pytest.mark.parametrize(("snapshot", "expected"), [
+    ({"samples": ["a", "b"]}, 2),
+    ({"samples": []}, 0),
+    ({"inputs": {"tasks": [{"samples": ["a"]}, {"samples": ["a", "b"]}]}}, 3),
+    ({"inputs": {"tasks": [{"samples": ["a"]}, {}]}}, None),
+    ({"task_type": "performance", "inputs": {"tasks": [{"samples": []}]}}, None),
+    ({"fixture_environment": {"expected_cases": {"dataset": ["0", "1"]}}}, 2),
+    ({}, None),
+])
+def test_frozen_sample_count(snapshot, expected):
+    assert planned_sample_count(snapshot) == expected
+
+
+@pytest.mark.parametrize("observed,total", [(5, 5), (111, 113), (0, 5)])
+def test_terminal_progress_uses_archived_samples(observed, total):
+    from autoeval.evaluation.sample_progress import with_terminal_progress
+
+    summary = {"observed_cases": observed, "attempt_count": 120, "upstream_total_score": 0}
+    live = {"finish_count": 0, "total_count": total, "snapshot_kind": "live"}
+    actual = with_terminal_progress(summary, total, live)
+    assert actual == {
+        **summary,
+        "progress": {
+            "source": "archived_case_executions", "snapshot_kind": "final",
+            "finish_count": observed, "total_count": total,
+        },
+    }
+    assert with_terminal_progress({}, total, live)["progress"]["snapshot_kind"] == "last_observed"
+    assert with_terminal_progress(summary, 0, live) == summary
+    assert with_terminal_progress({"observed_cases": total + 1}, total) == {"observed_cases": total + 1}
 
 
 def test_submit_contract_has_only_final_parameters():
@@ -284,6 +317,7 @@ async def test_unified_tasks_isolated_postgres(monkeypatch):
             ) as c:
                 body = submission()
                 body.update(target_id=target_id, resource_id=resource_id)
+                body["dataset_concurrency"] = 2
 
                 async def send(key, value):
                     return await c.post(
@@ -338,10 +372,18 @@ async def test_unified_tasks_isolated_postgres(monkeypatch):
                         headers={"Idempotency-Key": "new-legacy"},
                     )
                     assert blocked.status_code == 422 and "evaluation-tasks" in blocked.text
+                files = f"/api/autoeval/v1/evaluation-tasks/{rid}/executor-files"
+                jobs = (await c.get(files)).json()["data"]
+                assert {job["id"] for job in jobs} == {row["id"] for row in detail["datasets"]}
+                other_files = f"/api/autoeval/v1/evaluation-tasks/{second_run}/executor-files"
+                assert (await c.get(f"{other_files}/{jobs[0]['id']}")).status_code == 404
+                assert detail["snapshot"]["dataset_concurrency"] == 2
                 first = (await c.get("/api/autoeval/v1/evaluation-tasks?limit=1")).json()
                 assert first["statistics"]["total"] == 2 and first["next_offset"] == 1
                 second = (await c.get("/api/autoeval/v1/evaluation-tasks?limit=1&offset=1")).json()
                 assert first["data"][0]["id"] != second["data"][0]["id"]
+                assert first["data"][0]["sample_count"] == second["data"][0]["sample_count"] == 2
+                assert detail["snapshot"]["sample_count"] == 2
                 assert (await c.get("/api/autoeval/v1/evaluation-tasks?state=completed")).json()[
                     "statistics"
                 ]["total"] == 0
@@ -674,6 +716,14 @@ async def test_unified_tasks_isolated_postgres(monkeypatch):
                     assert evidence.sample_id == "0" and evidence.object_key in objects
                     assert collection.object_key in objects
 
+                response = await c.get(f"/api/autoeval/v1/evaluation-tasks/{retry_id}")
+                assert response.status_code == 200, response.text
+                summary = response.json()["data"]["datasets"][0]["summary"]
+                assert summary["progress"] == {
+                    "finish_count": 1, "total_count": 1,
+                    "source": "archived_case_executions", "snapshot_kind": "final",
+                }
+
                 accepted = await send("r13-cancel-during-container-start", harbor)
                 assert accepted.status_code == 202
                 cancelled_id = uuid.UUID(accepted.json()["data"]["run_id"])
@@ -738,6 +788,7 @@ async def test_unified_tasks_isolated_postgres(monkeypatch):
                             state="failed", reason="native_unified_result_missing_or_ambiguous"
                         )
                     ),
+                    collect=AsyncMock(return_value={"result": {}}),
                     remove=AsyncMock(side_effect=remove_failed_child),
                 )
                 successful_adapter = SimpleNamespace(
@@ -814,6 +865,7 @@ async def test_unified_tasks_isolated_postgres(monkeypatch):
                         return True
 
                     return SimpleNamespace(ensure=ensure, remove=remove, submit=AsyncMock(),
+                                           collect=AsyncMock(return_value={"result": {}}),
                                            status=AsyncMock(return_value=SimpleNamespace(state="failed")))
 
                 monkeypatch.setattr(orchestration, "isolated_transport", AsyncMock(side_effect=owned_adapter))

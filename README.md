@@ -4,7 +4,7 @@
   <img src="./frontend/public/brand/autoeval-logo.svg" alt="AutoEval 智能测评平台" width="300" />
 </p>
 
-AutoEval 面向单团队、单工作空间。你可以在控制台为一个模型选择多个数据集，提交测评，再从任务详情追踪到具体样本、执行日志、评分证据和报告。平台使用 React、TypeScript、Vite、FastAPI、Temporal、PostgreSQL 和 S3 兼容对象存储，当前用于受控开发与演示。
+AutoEval 面向单团队、单工作空间。控制台提供「精度测评」和「性能测评」两个页签。精度测评按数据集查看样本与评分证据；性能测评用 AISBench 测量模型服务在指定负载下的吞吐和延迟。两类作业都在「任务管理」跟踪，在「报告管理」查看结果。平台使用 React、TypeScript、Vite、FastAPI、Temporal、PostgreSQL 和 S3 兼容对象存储，当前用于受控开发与演示。
 
 已有演示环境的用户可连接 VPN 后打开 [AutoEval](https://179.214.2.3/) 或 [Langfuse](https://179.214.2.3:8443/)。首次访问所需的证书和代理设置见 [Langfuse 接入说明](docs/langfuse-integration.md)。
 
@@ -17,16 +17,21 @@ AutoEval 面向单团队、单工作空间。你可以在控制台为一个模�
 | 多数据集串行与并行 | GPQA、MMMU-Pro、DeepSWE 和 AutomationBench 的四路并行已验证控制台提交参数（浏览器模拟）及 Worker 调度（独立 PostgreSQL 配合模拟容器接口）。同一 SSH 节点上的并发实测覆盖两个 AISBench 作业，四个正式容器同时运行仍需独立证据。[R13 验收记录](docs/r13-acceptance.md) |
 | GPQA Diamond | 真实模型在 20 题 Lite 清单上完成 20 题、答对 18 题，可回看 Case、报告、分析与入榜记录。90% 仅适用于该清单。[真机验收与录屏](docs/live-e2e-gpqa20-2026-11-16.md) |
 | AutomationBench 与 Langfuse | 已验证单样本原生执行、自动导入和从平台打开 Agent 轨迹。评分修复用已有产物复核，原任务保留失败历史。[真机验收与限制](docs/automationbench-langfuse-acceptance-2026-11-17.md) |
+| AISBench 性能测评 | 普通推理和 AgentX 单档 smoke 各完成一次真实 SSH 作业，已核对原生指标与对象存储中的 CSV。900 秒正式 benchmark、Weka full 和极光资源仍待实测。[两次真实作业验收](docs/performance-acceptance-2026-11-23.md) |
 | 续跑与单 Case 重试 | 原任务可预览、确认新轮次并查看分片日志及各轮报告。实际受理取决于部署开关、冻结资源和历史请求核对结果。[受理条件](backend/README.md#续跑与单-case-重试) |
 | 多数据集报告与榜单 | 报告按数据集展示清单范围、准确率和可比基线，历史报告可按版本回看。入榜还需核对证据并评审。[报告修订](docs/task-report-recovery.md) · [榜单规则](docs/leaderboard-best-selection.md) |
 
-吞吐与延迟需专门采集，报告总耗时包含排队、准备与归档。极光资源、正式身份与生产发布门禁仍待专项验收。[吞吐探测验收范围](docs/probe-live-acceptance-2026-11-16.md)
+阅读延迟与吞吐时，请使用性能报告中的原生指标。任务总耗时还包含排队、环境准备与归档。极光资源、正式身份与生产发布门禁仍待专项验收。[吞吐探测验收范围](docs/probe-live-acceptance-2026-11-16.md)
 
 ## 快速启动
 
+在页面面包屑右侧打开「外观设置」，可选择预设主题色、输入六位十六进制颜色，或切换左侧文字栏、左侧图标栏和顶部横栏。选择保存在当前浏览器。宽度不超过 600 像素时使用横向文字菜单，回到桌面宽度后恢复所选布局。
+
+控制台提供紫色（默认）、蓝色、青绿色和金黄色四种预设。切换主题后，模型服务来源的选中态、性能测评选项、提交按钮和当前页码会随之更新。使用金黄色等浅色主题时，实心主按钮会自动使用深色文字。[前端主题色规则](AGENTS.md#前端主题色)
+
 ### 打开本地页面并检查依赖
 
-准备 Node.js 22+、Python 3.12、uv、Docker / Docker Compose，以及可访问的 PostgreSQL、Temporal 和持久化 S3。首次从 `backend/.env.example` 建立 `backend/.env`，填写本地连接参数。已有配置请保留。开发 Compose 中的 Moto 用于协议测试，真实测评证据使用持久化存储。[后端配置](backend/README.md) · [存储启动与恢复](docs/development-recovery.md)
+准备 Node.js 22+、Python 3.12、uv、Docker / Docker Compose，以及可访问的 PostgreSQL、Temporal 和持久化 S3。首次从 `backend/.env.example` 建立 `backend/.env`，填写本地连接参数。已有配置请保留。开发 Compose 中的 Moto 用于协议测试，真实测评证据使用持久化存储。[后端配置](backend/README.md) · [部署入口与镜像索引](deploy/README.md) · [存储启动与恢复](docs/development-recovery.md)
 
 在仓库根目录打开 PowerShell，确认目标数据库，已有数据先备份，再启动 API：
 
@@ -64,15 +69,27 @@ npm run dev
 
 ## 跑通一次测评
 
-1. **选定清单。** 在控制台选择已登记的模型服务、执行资源、配置和数据集。全量与 Lite 分别对应完整清单与精简清单。串行与并行控制数据集如何调度，样本并发数单独设置。[统一测评任务](docs/unified-evaluation-tasks.md) · [任务规划](docs/task-planning.md)
-2. **预检并提交。** 点击“检查服务、资源与配置”。查看各数据集的资源绑定和检查结果，核对样本范围、并发及预算后提交。任务从“已接收”进入准备或执行时，打开详情的“监控”查看工具进度。
+### 精度测评
+
+1. **选定清单。** 在「控制台 → 精度测评」选择已登记的模型服务、执行资源、配置和数据集。全量与 Lite 分别对应完整清单与精简清单。串行与并行控制数据集如何调度，样本并发数单独设置。[统一测评任务](docs/unified-evaluation-tasks.md) · [任务规划](docs/task-planning.md)
+2. **预检并提交。** 点击「环境检查」。查看各数据集的资源绑定和检查结果，核对样本范围、并发及预算后提交。任务从“已接收”进入准备或执行时，打开任务详情的“运行概览”查看工具进度。
 3. **读报告。** 打开“查看报告”。精度图的横轴是数据集，纵轴是准确率；存在可比基线时，同组并列展示本次测评与基线，并在详情给出百分点差值。合法零分显示为 0%。任务整体执行失败时，如果样本没有可核验结果，可以同时看到“执行失败”和缺测样本。[标准输入与基线规则](docs/standard-inputs.md)
-4. **处理需要补跑的样本。** 在任务列表选“续跑测评”，或在详情的目标样本行选“重试此 Case”。先查看预览里的样本和阻塞原因，确认受理后在同一任务的“执行轮次”查看分片日志和本轮报告。历史报告仍按原报告 ID 读取。[续跑与单 Case 重试](backend/README.md#续跑与单-case-重试)
+4. **处理需要补跑的样本。** 在任务列表选“续跑测评”，或在详情的目标样本行选“重试此 Case”。需要一次重试多个样本时，可跨页或跨数据集勾选，也可选择本页，点击“批量重试”并核对所选清单。先查看预览里的样本和阻塞原因，确认受理后在同一任务的“执行日志 → 执行轮次”查看分片日志和本轮报告。历史报告仍按原报告 ID 读取。[续跑与单 Case 重试](backend/README.md#续跑与单-case-重试)
+
+在开发或测试环境排查某个样本时，可从任务详情打开对应子作业的「作业目录」，逐级查看工具日志、预测和评分文件。历史作业的现场已清理或挂载无法核验时，页面按归档目录展示该作业已保存的文件。[执行器原始输出说明](docs/unified-evaluation-tasks.md)
+
+### 性能测评
+
+1. 打开「控制台 → 性能测评」（`#console/performance`），选择模型服务和 SSH 执行节点。首次接入可在「管理模型服务 → 新增服务」中选择团队部署的「本地模型服务」或厂商提供的「官方 API」。[模型服务接入](docs/performance-evaluation.md#接入模型服务)
+2. 选择「普通推理」填写目标输入长度、最大输出长度、并发数和请求数，或选择「AgentX 轨迹回放」设置 Weka 语料、模式、会话并发档位和每档时长。点击「环境预检」，通过后点击「提交性能测评」。[性能参数与节点准备](docs/performance-evaluation.md)
+3. 在「任务管理」按任务 ID 或模型名找回运行记录。报告归档后，从任务详情点击「查看报告」，或在「报告管理」将「任务类型」设为「性能」，查看指标、分位数和原生 CSV。[查找任务与报告](docs/performance-evaluation.md#查找任务与报告)
 
 ## 问题排查
 
 | 看到的现象 | 从哪里查起 |
 | --- | --- |
+| 精度测评的环境检查显示“请求失败” | 查看页面给出的 HTTP 状态码和服务端原因。若提示工具版本不匹配，核对所选 SSH 节点的执行模板、工具 revision，以及 API 和规划 Worker 加载的配置。[SSH 执行模板](backend/README.md) |
+| 环境检查已通过，启动吞吐探测时又进行预检 | 数据集临时容器和固定规划容器分别检查。探测只复用有效期内与当前 SSH 资源、规划容器和镜像都匹配的就绪记录。缺少匹配记录时，Worker 先做一次不调用模型的独立预检。预检失败可按探测任务 ID 查 Worker 日志。[任务规划说明](docs/task-planning.md) |
 | 页面能打开，任务一直“已接收” | 检查分发器是否投递、目标 Temporal 队列是否有对应 Worker，再看执行资源容量及对账记录。[后端进程](backend/README.md#后台进程) |
 | 单 Case 重试无法确认 | 按任务、数据集和样本 ID 核对预览。若旧作业已结束并清理，确认弹窗会提示兼容的资源配置变更和历史请求可能产生的重复费用。仍提示 `resource_changed` 或 `samples_unresolved` 时，核对资源模板、作业状态和样本身份。[续跑受理条件](backend/README.md#续跑与单-case-重试) |
 | 报告缺成绩或没有基线差值 | 查看数据集清单范围、评分、当前证据和基线匹配状态，再查对象存储与归档记录。[报告恢复](docs/task-report-recovery.md) · [标准输入](docs/standard-inputs.md) |

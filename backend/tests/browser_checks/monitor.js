@@ -30,6 +30,8 @@
     const url = new URL(String(input), 'http://local');
     let data = [];
     let status = 200;
+    let total;
+    let next = null;
     if (url.pathname === '/api/autoeval/v1/runs/fixture-run/monitor') {
       window.monitorCalls += 1;
       if (window.monitorDelay) await new Promise(resolve => setTimeout(resolve, window.monitorDelay));
@@ -37,13 +39,20 @@
     } else if (url.pathname === '/api/autoeval/v1/runs/fixture-run/monitor/snapshots') {
       data = [{ id: 'snap-1', kind: window.monitor.snapshot_kind, sha256: 'abc', created_at: '2026-11-12T00:00:00Z' }];
     } else if (url.pathname === '/api/autoeval/v1/runs/fixture-run/monitor/snapshots/snap-1') {
+      if (window.snapshotFailure) status = 503;
       data = { projection: window.monitor, raw: { task_name: window.monitor.task_name } };
     } else if (url.pathname === '/api/autoeval/v1/runs/fixture-run/monitor/log') {
       if (window.logFailure) { status = 503; data = null; }
       else data = { content: 'fixture archived log', sha256: 'log-sha', source: 'archived_job_log' };
     } else if (url.pathname === '/api/autoeval/v1/runs/fixture-run/case-executions') {
       window.caseQueries.push(url.search);
-      data = window.cases.filter(row => !url.searchParams.get('state') || row.state === url.searchParams.get('state'));
+      const filters = ['state', 'dataset_key', 'sample_id'];
+      const rows = window.cases.filter(row => filters.every(key => !url.searchParams.get(key) || row[key] === url.searchParams.get(key)));
+      const offset = Number(url.searchParams.get('offset'));
+      const size = Number(url.searchParams.get('limit'));
+      total = rows.length;
+      next = offset + size < total ? offset + size : null;
+      data = rows.slice(offset, offset + size);
     } else if (url.pathname === '/api/autoeval/v1/case-executions/a1/evidence' || url.pathname === '/api/autoeval/v1/case-executions/a2/evidence') {
       const id = url.pathname.includes('a1') ? 'a1' : 'a2';
       data = { id, state: id === 'a1' ? 'failed' : 'succeeded', prompt: 'Fixture prompt', response: id === 'a1' ? null : 'A', error_code: id === 'a1' ? 'UPSTREAM_TIMEOUT' : null };
@@ -53,10 +62,20 @@
       data = window.detail;
     } else if (url.pathname === '/api/autoeval/v1/runs' || url.pathname === '/api/autoeval/v1/evaluation-tasks') {
       data = [window.detail];
+    } else if (url.pathname.endsWith('/fixture-run/executor-files')) {
+      data = [{ id: 'job-1', dataset: 'GPQA', round: 1 }];
+    } else if (url.pathname.endsWith('/executor-files/job-1')) {
+      data = url.searchParams.get('path') === 'output/case.txt'
+        ? { state: 'text', content: 'sample', start: 0, end: 6, size: 6 }
+        : { state: 'directory', more: false, entries: [
+          { name: 'output/case.txt', directory: false, size: 6, mtime: 0, metadata_only: false },
+          { name: 'output/trace.json', directory: false, size: 1500000, mtime: 0, metadata_only: false },
+          { name: 'output/model.bin', directory: false, size: 2000000000, mtime: 0, metadata_only: true },
+        ] };
     } else if (url.pathname.endsWith('/capabilities')) {
-      data = { evaluation_enabled: false, analysis_enabled: false, customer_ssh_enabled: false, workspace_mode: 'single', subject: 'fixture' };
+      data = { executor_files_enabled: window.executorFilesEnabled === true, evaluation_enabled: false, analysis_enabled: false, customer_ssh_enabled: false, workspace_mode: 'single', subject: 'fixture' };
     }
-    return new Response(JSON.stringify({ data, next_offset: null, request_id: 'fixture' }), {
+    return new Response(JSON.stringify({ data, next_offset: next, total, request_id: 'fixture' }), {
       status, headers: { 'Content-Type': 'application/json' },
     });
   };

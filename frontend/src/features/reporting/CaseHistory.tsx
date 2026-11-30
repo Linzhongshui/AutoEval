@@ -1,9 +1,11 @@
+import { ReportHint } from "./ReportHint";
 import type { components } from "../../shared/types/api";
+import { formatDuration } from "../../shared/format";
 import { TableWrap } from "../../shared/ui/TableWrap";
 import { PageNumbers } from "../../shared/ui/PageNumbers";
 import { createPortal } from "react-dom";
 import { useEffect, useRef, useState } from "react";
-import { ArrowUpRight, FileCheck2, Workflow } from "lucide-react";
+import { ArrowUpRight, CircleAlert, FileCheck2, Workflow } from "lucide-react";
 import { apiGet, apiGetPage, apiPost } from "../../shared/api";
 import { UnifiedOutputSummary } from "./UnifiedOutputSummary";
 
@@ -36,6 +38,9 @@ type Attempt = {
   finished_at: string | null;
   tool_metadata?: ToolMetadata | null;
 };
+type CaseTarget = components["schemas"]["CaseTarget"];
+const caseKey = (row: CaseTarget) => JSON.stringify([row.dataset_key, row.sample_id]);
+
 type Query = { run: string; sample: string; state: string; offset: number; size: number };
 
 const time = (value: string | null) => value && !Number.isNaN(Date.parse(value)) ? new Date(value).toLocaleString("zh-CN") : "—";
@@ -44,25 +49,45 @@ const STATUS: Record<string, { label: string; tone: string }> = {
   failed: { label: "执行失败", tone: "error" },
   started: { label: "执行中 / 待查证", tone: "running" },
 };
+const errorCategories: Record<string, string> = {
+  UPSTREAM_TIMEOUT: "上游请求超时",
+  UPSTREAM_EXECUTION_FAILURE: "上游执行失败",
+};
+const traceLabels: Record<string, string> = {
+  pending: "等待导入", failed: "导入失败", missing: "缺少轨迹", disabled: "Langfuse 未配置",
+  unsupported: "暂不支持", imported: "已导入",
+};
 const caseScore = (metadata?: ToolMetadata | null) => typeof metadata?.score === "number" && Number.isFinite(metadata.score) ? String(metadata.score) : "未提供评分";
 
-export function CaseHistory({ initialRun = "", datasets = [], selectedDataset, showPending, onRetry }: {
+function attemptDuration(seconds: number | null | undefined, taskView: boolean, missing: string) {
+  if (seconds == null) return missing;
+  return taskView ? formatDuration(seconds, true) : `${seconds} 秒`;
+}
+
+export function CaseHistory({ initialRun = "", datasets = [], fixedDataset, taskView = false, filterRequest, showPending, onRetry, onBatchRetry }: {
   initialRun?: string;
   datasets?: string[];
-  selectedDataset?: string;
+  fixedDataset?: string;
+  taskView?: boolean;
+  filterRequest?: { dataset: string; state: string };
   showPending?: boolean;
+  onBatchRetry?: (cases: CaseTarget[]) => void;
   onRetry?: (datasetKey: string, sampleId: string) => void;
 }) {
-  const [dataset, setDataset] = useState(selectedDataset ?? "");
+  const [checked, setChecked] = useState<Map<string, CaseTarget>>(() => new Map());
+  const [datasetFilter, setDataset] = useState("");
+  const dataset = fixedDataset ?? datasetFilter;
   const [revision, setRevision] = useState("");
   const [revisions, setRevisions] = useState<{id: string; dataset_key: string; created_at: string}[]>([]);
   useEffect(() => {
     setRevision(""); setRevisions([]);
     if (!initialRun) return;
     const c = new AbortController();
-    apiGet<{id: string; dataset_key: string; created_at: string}[]>(`/runs/${initialRun}/result-revisions`, c.signal).then(setRevisions).catch(() => {});
+    apiGet<{id: string; dataset_key: string; created_at: string}[]>(`/runs/${initialRun}/result-revisions`, c.signal)
+      .then(items => { if (!c.signal.aborted) setRevisions(fixedDataset ? items.filter(item => item.dataset_key === fixedDataset) : items); })
+      .catch(() => {});
     return () => c.abort();
-  }, [initialRun]);
+  }, [initialRun, fixedDataset]);
   const [pending, setPending] = useState<components["schemas"]["FollowUpPreview"]["samples"]>([]);
   const [pendingError, setPendingError] = useState(false);
   useEffect(() => {
@@ -86,7 +111,7 @@ export function CaseHistory({ initialRun = "", datasets = [], selectedDataset, s
   const [evidence, setEvidence] = useState<unknown>(null);
   const [message, setMessage] = useState("");
 
-  useEffect(() => { if (evidence !== null) evidenceDialog.current?.showModal(); }, [evidence]);
+
 
   useEffect(() => {
     if (initialRun) {
@@ -101,7 +126,7 @@ export function CaseHistory({ initialRun = "", datasets = [], selectedDataset, s
     setRows([]); setNext(null); setTotal(null); setSelected(null); setEvidence(null); setMessage("正在查询历史…");
     const parts = [`limit=${query.size}`, `offset=${query.offset}`];
     parts.push(`evidence_version=${revision === "original" ? "original" : "current"}`);
-    if (selectedDataset !== undefined) parts.push("prioritize_retries=true");
+    if (taskView) parts.push("prioritize_retries=true");
     if (dataset) parts.push(`dataset_key=${encodeURIComponent(dataset)}`);
     if (query.sample) parts.push(`sample_id=${encodeURIComponent(query.sample)}`);
     if (query.state) parts.push(`state=${encodeURIComponent(query.state)}`);
@@ -110,7 +135,7 @@ export function CaseHistory({ initialRun = "", datasets = [], selectedDataset, s
         setRows(page.data); setNext(page.next_offset); setTotal(page.total ?? null);
         setMessage(
           page.data.length
-            ? `已加载 ${page.data.length} 条执行记录`
+            ? (taskView ? "" : `已加载 ${page.data.length} 条执行记录`)
             : query.state || query.sample
               ? "没有符合筛选条件的执行记录。"
               : "该运行暂无 case 执行记录。"
@@ -120,7 +145,18 @@ export function CaseHistory({ initialRun = "", datasets = [], selectedDataset, s
         if (!controller.signal.aborted) setMessage(error instanceof Error ? error.message : "历史查询失败");
       });
     return () => controller.abort();
-  }, [query, dataset, revision, selectedDataset]);
+  }, [query, dataset, revision, taskView]);
+
+  function resetFilters(nextDataset: string, nextState: string) {
+    setDataset(nextDataset);
+    setStateFilter(nextState);
+    setSample("");
+    setRevision("");
+    setQuery({ run: initialRun, sample: "", state: nextState, offset: 0, size: pageSize });
+  }
+  useEffect(() => {
+    if (filterRequest) resetFilters(filterRequest.dataset, filterRequest.state);
+  }, [filterRequest]);
 
   const applyState = (value: string) => {
     setStateFilter(value);
@@ -132,17 +168,28 @@ export function CaseHistory({ initialRun = "", datasets = [], selectedDataset, s
     if (query) setQuery({ ...query, offset: 0, size: value });
   };
 
-  const openEvidence = (row: Attempt) => {
-    setSelected(row);
-    setEvidence(null);
-    if (row.recovered_evidence) { setEvidence({recovered_evidence: row.recovered_evidence, provenance: row.provenance}); return; }
+  useEffect(() => {
+    if (!selected) return;
+    if (selected.recovered_evidence) {
+      setEvidence({ recovered_evidence: selected.recovered_evidence, provenance: selected.provenance });
+      return;
+    }
+    if (!selected.evidence_available) return;
     const controller = new AbortController();
-    apiGet<unknown>(`/case-executions/${row.id}/evidence?evidence_version=${revision === "original" ? "original" : "current"}`, controller.signal)
-      .then(setEvidence)
-      .catch((error) => {
+    apiGet<unknown>(`/case-executions/${selected.id}/evidence?evidence_version=${revision === "original" ? "original" : "current"}`, controller.signal)
+      .then(data => { if (!controller.signal.aborted) setEvidence(data); })
+      .catch(error => {
         if (!controller.signal.aborted) setEvidence({ message: error instanceof Error ? error.message : "证据读取失败" });
       });
-  };
+    return () => controller.abort();
+  }, [selected, revision]);
+
+  const dialogOpen = Boolean(selected && (taskView || evidence !== null));
+  useEffect(() => {
+    if (dialogOpen) evidenceDialog.current?.showModal();
+  }, [dialogOpen]);
+
+  const openEvidence = (row: Attempt) => { setEvidence(null); setSelected(row); };
   const pendingRows = pending.filter(row => (!dataset || row.dataset_key === dataset)
     && (!query?.sample || row.sample_id === query.sample));
   const detail = evidence && typeof evidence === "object" ? (evidence as Record<string, unknown>) : null;
@@ -157,13 +204,54 @@ export function CaseHistory({ initialRun = "", datasets = [], selectedDataset, s
     ? query.offset + query.size : next;
   const pages = combinedTotal !== null ? Math.max(1, Math.ceil(combinedTotal / (query?.size ?? pageSize))) : null;
 
+  const visibleCases = [...rows, ...pendingPage];
+  function selectCases(cases: CaseTarget[], include: boolean) {
+    setChecked(previous => {
+      const next = new Map(previous);
+      for (const {dataset_key, sample_id} of cases) {
+        const target = {dataset_key, sample_id};
+        if (include) next.set(caseKey(target), target);
+        else next.delete(caseKey(target));
+      }
+      return next;
+    });
+  }
+  function selectionCell(row: CaseTarget) {
+    return onBatchRetry && <td><input type="checkbox" aria-label={`选择 ${row.dataset_key} · ${row.sample_id}`}
+      checked={checked.has(caseKey(row))} onChange={event => selectCases([row], event.target.checked)} /></td>;
+  }
+
+  function sampleCell(row: CaseTarget) {
+    if (!taskView) return <td><b>{row.dataset_key}</b><small>{row.sample_id}</small></td>;
+    return <td className="run-sample-id"><b>{row.sample_id}</b>
+      {!dataset && datasets.length !== 1 && <span>{row.dataset_key}</span>}</td>;
+  }
+
+  const toolbar = (
+    <div className="filters case-toolbar">
+      {revisions.length > 0 && <label>证据版本 <select aria-label="Case证据版本" value={revision} onChange={e => { setRevision(e.target.value); setQuery(q => q ? {...q, offset: 0} : q); }}><option value="">当前有效证据（含已核验恢复）</option><option value="original">原始归档（历史记录）</option>{revisions.map(r => <option key={r.id} value={r.id}>{r.dataset_key} · 恢复归档 · {time(r.created_at)}</option>)}</select></label>}
+      {(datasets.length > 1 || (taskView && dataset)) && <label>数据集 <select aria-label="Case数据集筛选" value={dataset} onChange={e => { setDataset(e.target.value); setQuery(q => q ? {...q, offset: 0} : q); }}><option value="">全部数据集</option>{datasets.map(d => <option key={d} value={d}>{d}</option>)}</select></label>}
+      {!initialRun && <label>运行ID <input aria-label="回溯运行ID" value={run} onChange={(event) => setRun(event.target.value)} /></label>}
+      <label>{taskView ? "样本 ID" : "样本ID（可选）"} <input aria-label="回溯样本ID" value={sample} onChange={(event) => setSample(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && run.trim()) setQuery({ run: run.trim(), sample: sample.trim(), state: stateFilter, offset: 0, size: pageSize }); }} /></label>
+      <label>执行状态 <select aria-label="Case执行状态筛选" value={stateFilter} onChange={(event) => applyState(event.target.value)}><option value="">全部尝试</option><option value="succeeded">执行成功</option><option value="failed">执行失败</option><option value="started">执行中 / 待查证</option></select></label>
+      {!initialRun && <button type="button" disabled={!run.trim()} onClick={() => setQuery({ run: run.trim(), sample: sample.trim(), state: stateFilter, offset: 0, size: pageSize })}>查询case历史</button>}
+      {initialRun && <button type="button" onClick={() => setQuery({ run: initialRun, sample: sample.trim(), state: stateFilter, offset: 0, size: pageSize })}>筛选</button>}
+      {taskView && (dataset || stateFilter || sample || revision || query?.sample) && <button className="link" onClick={() => resetFilters("", "")}>清除筛选</button>}
+      {onBatchRetry && checked.size > 0 && <div className="inline run-batch-actions">
+        <span>已选 {checked.size} 项</span><button onClick={() => onBatchRetry([...checked.values()])}>批量重试</button>
+        <button className="link" onClick={() => setChecked(new Map())}>清空选择</button>
+      </div>}
+    </div>
+  );
+
   const body = (
     <>
       <div className="case-history-heading">
-        <div><h3>样本执行记录</h3><p className="muted">每次尝试独立保留执行结果、原始证据和 Agent 轨迹。</p></div>
-        {rows.some(row => row.trace_url) && <span className="case-trace-hint"><Workflow size={15} aria-hidden="true" />在新标签页查看 Agent 轨迹</span>}
+        <div>{taskView ? <h2>样本执行记录</h2> : <h3>样本执行记录 <ReportHint label="样本记录">每次尝试分别保留执行状态、评分与证据。缺少评分时显示未提供。</ReportHint></h3>}</div>
+        {taskView && toolbar}
+        {!taskView && rows.some(row => row.trace_url) && <span className="case-trace-hint"><Workflow size={15} aria-hidden="true" />在新标签页查看 Agent 轨迹</span>}
       </div>
-      {initialRun && <UnifiedOutputSummary runId={initialRun} compact />}
+      {initialRun && !taskView && <UnifiedOutputSummary runId={initialRun} compact />}
       {rows.some(row => row.trace_status === "failed") && <button type="button" onClick={async () => {
         try {
           await apiPost(`/runs/${query?.run}/traces/retry`, {});
@@ -172,50 +260,48 @@ export function CaseHistory({ initialRun = "", datasets = [], selectedDataset, s
         } catch { setMessage("Trace 重试失败"); }
       }}>重试失败的 Trace 导入</button>}
       {rows.some(row => row.trace_status === "pending") && <small>Trace 正在等待导入，刷新可查看最新状态</small>}
-      <div className="filters case-toolbar">
-        {revisions.length > 0 && <label>证据版本 <select aria-label="Case证据版本" value={revision} onChange={e => { setRevision(e.target.value); setQuery(q => q ? {...q, offset: 0} : q); }}><option value="">当前有效证据（含已核验恢复）</option><option value="original">原始归档（历史记录）</option>{revisions.map(r => <option key={r.id} value={r.id}>{r.dataset_key} · 恢复归档 · {time(r.created_at)}</option>)}</select></label>}
-        {datasets.length > 1 && <label>数据集 <select aria-label="Case数据集筛选" value={dataset} onChange={e => { setDataset(e.target.value); setQuery(q => q ? {...q, offset: 0} : q); }}><option value="">全部数据集</option>{datasets.map(d => <option key={d} value={d}>{d}</option>)}</select></label>}
-        {!initialRun && <label>运行ID <input aria-label="回溯运行ID" value={run} onChange={(event) => setRun(event.target.value)} /></label>}
-        <label>样本ID（可选） <input aria-label="回溯样本ID" value={sample} onChange={(event) => setSample(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && run.trim()) setQuery({ run: run.trim(), sample: sample.trim(), state: stateFilter, offset: 0, size: pageSize }); }} /></label>
-        <label>执行状态 <select aria-label="Case执行状态筛选" value={stateFilter} onChange={(event) => applyState(event.target.value)}><option value="">全部尝试</option><option value="succeeded">执行成功</option><option value="failed">执行失败</option><option value="started">执行中 / 待查证</option></select></label>
-        {!initialRun && <button type="button" disabled={!run.trim()} onClick={() => setQuery({ run: run.trim(), sample: sample.trim(), state: stateFilter, offset: 0, size: pageSize })}>查询case历史</button>}
-        {initialRun && <button type="button" onClick={() => setQuery({ run: initialRun, sample: sample.trim(), state: stateFilter, offset: 0, size: pageSize })}>筛选</button>}
-      </div>
-      <p className="case-history-message muted" role="status">{pendingPage.length ? `已加载 ${rows.length} 条执行记录 · ${pendingPage.length} 个无执行记录的样本` : message}<span>执行状态与评分分别记录，缺少评分不补零。</span></p>
+      {!taskView && toolbar}
+      {(!taskView || (message && !pendingPage.length)) && <p className="case-history-message" role="status">
+        {pendingPage.length ? `已加载 ${rows.length} 条执行记录 · ${pendingPage.length} 个无执行记录的样本` : message}
+      </p>}
       {(rows.length > 0 || pendingPage.length > 0) && (
         <TableWrap data-testid="case-attempts">
           <table className="case-attempt-table">
-            <thead><tr><th>数据集 / 样本</th><th>尝试</th><th>执行状态</th><th>得分</th><th>创建时间</th><th>耗时</th><th>Token（入 / 出）</th><th>证据与轨迹</th>{onRetry && <th>重试</th>}</tr></thead>
+            <thead><tr>{onBatchRetry && <th><input type="checkbox" aria-label="选择本页 Case"
+              checked={visibleCases.length > 0 && visibleCases.every(row => checked.has(caseKey(row)))}
+              onChange={event => selectCases(visibleCases, event.target.checked)} /></th>}<th>{taskView ? "样本 ID" : "数据集 / 样本"}</th><th>尝试</th><th>执行状态</th><th>得分</th>{!taskView && <th>创建时间</th>}<th>耗时</th>{!taskView && <th>Token（入 / 出）</th>}<th>证据与轨迹</th>{onRetry && <th>重试</th>}</tr></thead>
             <tbody>{rows.map((row) => {
               const status = STATUS[row.state] ?? { label: "待确认", tone: "pending" };
               return (
                 <tr key={row.id}>
-                  <td><b>{row.dataset_key}</b><small>{row.sample_id}</small></td>
+                  {selectionCell(row)}
+                  {sampleCell(row)}
                   <td>第 {row.attempt_no} 次</td>
                   <td>
-                    <span className={`case-status ${status.tone}`}>{status.label}</span>
-                    {row.error_code && <small className="case-cell-note">{row.error_code}</small>}
+                    <span className={`case-status ${status.tone}`}>{taskView && row.state === "failed" && <CircleAlert size={14} aria-hidden="true" />}{status.label}</span>
+                    {row.error_code && <small className="case-cell-note">{taskView ? errorCategories[row.error_code] ?? row.error_code : row.error_code}</small>}
                   </td>
                   <td>{caseScore(row.tool_metadata)}{row.metadata_provenance && <small className="muted">恢复评分已核验</small>}</td>
-                  <td>{time(row.created_at)}</td>
-                  <td>{row.tool_metadata?.duration_sec != null ? `${row.tool_metadata.duration_sec} 秒` : "未采集"}</td>
-                  <td>{row.tool_metadata ? row.tool_metadata.input_tokens == null && row.tool_metadata.output_tokens == null ? "未采集" : `${row.tool_metadata.input_tokens ?? "未采集"} / ${row.tool_metadata.output_tokens ?? "未采集"}` : "未采集"}</td>
+                  {!taskView && <td>{time(row.created_at)}</td>}
+                  <td className={taskView ? "run-sample-duration" : undefined}>{attemptDuration(row.tool_metadata?.duration_sec, taskView, "未采集")}</td>
+                  {!taskView && <td>{row.tool_metadata ? row.tool_metadata.input_tokens == null && row.tool_metadata.output_tokens == null ? "未采集" : `${row.tool_metadata.input_tokens ?? "未采集"} / ${row.tool_metadata.output_tokens ?? "未采集"}` : "未采集"}</td>}
                   <td className="case-evidence-cell">
                     <div className="case-evidence-actions">
-                      <button className="case-evidence-button" type="button" disabled={!row.evidence_available} aria-label={`查看第${row.attempt_no}次证据`} onClick={() => openEvidence(row)}><FileCheck2 size={14} aria-hidden="true" />查看证据</button>
+                      <button className="case-evidence-button" type="button" disabled={!taskView && !row.evidence_available} aria-label={`查看第${row.attempt_no}次${taskView && !row.evidence_available ? "尝试详情" : "证据"}`} onClick={() => openEvidence(row)}><FileCheck2 size={14} aria-hidden="true" />{taskView && !row.evidence_available ? "尝试详情" : "查看证据"}</button>
                       {row.trace_url && <a className="case-trace-button" href={row.trace_url} target="_blank" rel="noopener noreferrer" title="在新标签页查看本次执行的 Agent 轨迹">查看 Trace<ArrowUpRight size={14} aria-hidden="true" /></a>}
                     </div>
-                    <small className="case-evidence-note">{row.trace_url ? row.trace_content_mode === "full" ? "正文轨迹已导入" : "轨迹已导入" : {pending: "Trace 等待导入", failed: "Trace 导入失败", missing: "缺少轨迹", disabled: "Langfuse 未配置", unsupported: "暂不支持 Trace"}[row.trace_status ?? "unsupported"]}<span aria-hidden="true"> · </span>{row.evidence_available ? "证据已校验" : "证据尚未归档"}</small>
+                    {!taskView && <small className="case-evidence-note">{row.trace_url ? row.trace_content_mode === "full" ? "正文轨迹已导入" : "轨迹已导入" : {pending: "Trace 等待导入", failed: "Trace 导入失败", missing: "缺少轨迹", disabled: "Langfuse 未配置", unsupported: "暂不支持 Trace"}[row.trace_status ?? "unsupported"]}<span aria-hidden="true"> · </span>{row.evidence_available ? "证据已校验" : "证据尚未归档"}</small>}
                   </td>
                   {onRetry && <td><button type="button" onClick={() => onRetry(row.dataset_key, row.sample_id)}>重试此 Case</button></td>}
                 </tr>
               );
             })}
-            {pendingPage.map(row => <tr key={JSON.stringify([row.dataset_key, row.sample_id])}>
-              <td><b>{row.dataset_key}</b><small>{row.sample_id}</small></td>
+            {pendingPage.map(row => <tr key={caseKey(row)}>
+              {selectionCell(row)}
+              {sampleCell(row)}
               <td>—</td>
               <td><span className="case-status pending">{row.category === "remaining" ? "待执行" : "待核对"}</span></td>
-              <td>—</td><td>—</td><td>—</td><td>—</td><td>—</td>
+              <td>—</td>{!taskView && <td>—</td>}<td>—</td>{!taskView && <td>—</td>}<td>—</td>
               {onRetry && <td><button type="button" onClick={() => onRetry(row.dataset_key, row.sample_id)}>重试此 Case</button></td>}
             </tr>)}</tbody>
           </table>
@@ -231,20 +317,25 @@ export function CaseHistory({ initialRun = "", datasets = [], selectedDataset, s
           <button disabled={nextPage === null} onClick={() => { if (nextPage !== null) setQuery({ ...query, offset: nextPage }); }}>下一页</button>
         </div>
       )}
-      {evidence !== null && createPortal(
-        <dialog ref={evidenceDialog} className="management-drawer" aria-label="Case 执行证据" onCancel={() => setEvidence(null)}>
-          <header className="spread"><h2>第 {selected?.attempt_no ?? "—"} 次执行证据</h2><button onClick={() => setEvidence(null)}>关闭</button></header>
-          <p className="muted">证据读取时已核验 SHA-256；执行成功与判分通过分别记录，缺失值不补零。</p>
+      {dialogOpen && selected && createPortal(
+        <dialog ref={evidenceDialog} className="management-drawer" aria-label="Case 执行证据" onCancel={() => setSelected(null)}>
+          <header className="spread"><h2>第 {selected?.attempt_no ?? "—"} 次{selected.evidence_available ? "执行证据" : "尝试详情"}</h2><button onClick={() => setSelected(null)}>关闭</button></header>
+          {!selected.evidence_available ? <p role="status">证据尚未归档。</p>
+            : evidence === null ? <p role="status">正在读取证据…</p>
+            : detail && "message" in detail ? <p role="alert">{String(detail.message)}</p>
+            : <p>证据已核验。</p>}
           {selected && (
             <dl className="detail-properties">
               <div><dt>数据集 / 样本</dt><dd>{selected.dataset_key} / {selected.sample_id}</dd></div>
               <div><dt>执行状态</dt><dd>{(STATUS[selected.state] ?? { label: "待确认" }).label}</dd></div>
               <div><dt>得分</dt><dd>{caseScore(meta)}</dd></div>
-              <div><dt>错误类别</dt><dd>{selected.error_code || "无执行错误"}</dd></div>
+              <div><dt>{taskView ? "错误码" : "错误类别"}</dt><dd>{selected.error_code || "无执行错误"}</dd></div>
+              {taskView && <div><dt>创建时间</dt><dd>{time(selected.created_at)}</dd></div>}
+              {taskView && selected.trace_status && <div><dt>轨迹</dt><dd>{traceLabels[selected.trace_status] ?? selected.trace_status}</dd></div>}
               <div><dt>工具状态</dt><dd>{meta?.status || "—"}</dd></div>
               <div><dt>工具时间</dt><dd>{time(meta?.tool_started_at ?? null)} → {time(meta?.tool_finished_at ?? null)}</dd></div>
-              <div><dt>工具耗时</dt><dd>{meta?.duration_sec != null ? `${meta.duration_sec} 秒` : "—"}</dd></div>
-              <div><dt>Token</dt><dd>输入 {meta?.input_tokens ?? "—"} / 输出 {meta?.output_tokens ?? "—"}</dd></div>
+              <div><dt>工具耗时</dt><dd>{attemptDuration(meta?.duration_sec, taskView, "—")}</dd></div>
+              <div><dt>Token</dt><dd>输入 {meta?.input_tokens ?? "未采集"} / 输出 {meta?.output_tokens ?? "未采集"}</dd></div>
               <div><dt>证据 SHA-256</dt><dd className="mono" title={selected.evidence_sha256 ?? ""}>{selected.evidence_sha256 ?? "—"}</dd></div>
             </dl>
           )}
@@ -259,10 +350,10 @@ export function CaseHistory({ initialRun = "", datasets = [], selectedDataset, s
               {detail.native_evidence != null && <p className="muted">输入与响应来自已校验的原生预测归档，原始执行证据及评分保持不变。</p>}
             </>
           )}
-          <details>
+          {evidence !== null && <details>
             <summary>完整证据与标识</summary>
             <pre className="snapshot" data-testid="case-evidence">{JSON.stringify(evidence, null, 2)}</pre>
-          </details>
+          </details>}
         </dialog>, document.body)}
     </>
   );

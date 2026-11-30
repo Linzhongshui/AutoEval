@@ -47,7 +47,7 @@ AutomationBench 使用 Harbor 的目录名筛选样本；原生结果中的 `aut
 
 当 SSH runner 使用宿主机 Docker socket 时，Harbor 的日志目录必须在宿主机和 runner 中具有相同绝对路径。在后端受保护的 `planning-container.json` 对应资源项设置可选 `runtime_root`（例如 `/home/operator/acceptance/platform-runtime`），将所属宿主机目录按同一路径挂载到 runner；任务路径也应使用共享的绝对路径。默认未设置时仍使用 `/tmp/autoeval-planning-runtime`。不要把这个字段或 Docker socket 暴露为前端自由配置。
 
-验收专用脚本 `deploy/langfuse/prepare-automationbench-acceptance.py` 仅登记配置，`submit-automationbench-acceptance.py` 默认仅检查页面和环境，显式 `--submit` 才提交真实测评。已有提交会拒绝重复发送；`--retry-approved` 仅用于已获授权且确认零模型调用的基础设施失败。模型调用后失败不得使用它自动重跑。`collect-automationbench-acceptance.py <run_id>` 在 API 容器内只读收集摘要、轨迹身份、评分和层级核对结果，不输出凭据或对话。
+验收专用脚本 `deploy/langfuse/acceptance/prepare-automationbench-acceptance.py` 仅登记配置，`submit-automationbench-acceptance.py` 默认仅检查页面和环境，显式 `--submit` 才提交真实测评。已有提交会拒绝重复发送；`--retry-approved` 仅用于已获授权且确认零模型调用的基础设施失败。模型调用后失败不得使用它自动重跑。`collect-automationbench-acceptance.py <run_id>` 在 API 容器内只读收集摘要、轨迹身份、评分和层级核对结果，不输出凭据或对话。
 
 验收专用 DeepSeek 配置需在 `sampling_args.extra_body` 中保留 `max_tokens`：固定的 Verifiers 版本会将外层 `max_tokens` 改名为 `max_completion_tokens`。预算保护器在最终 HTTP 请求上检查模型、64K 上限、effort=max 和 thinking 参数，不符合时在发送前拦截。该保护器只在显式配置验收环境变量时启用，不替代平台的通用计费预算管理。
 

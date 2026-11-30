@@ -50,7 +50,7 @@
 ```sh
 git clone --no-checkout https://github.com/AISBench/benchmark.git aisbench-performance-source
 git -C aisbench-performance-source checkout --detach 842d0dd6b87a3a8620b6931aafa1b9089d91485f
-cp deploy/performance.Dockerfile aisbench-performance-source/Dockerfile.autoeval
+cp deploy/executors/aisbench/performance.Dockerfile aisbench-performance-source/Dockerfile.autoeval
 docker build -f aisbench-performance-source/Dockerfile.autoeval -t autoeval/performance:842d0dd6 aisbench-performance-source
 docker image inspect --format '{{.Id}}' autoeval/performance:842d0dd6
 ```

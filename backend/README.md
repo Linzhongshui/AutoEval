@@ -168,7 +168,7 @@ snapshots. Apply migrations through `0038_cleanup_attempt_order` before starting
 updated worker and reconciler.
 
 Harbor 节点也可在模板中配置 `rootless_docker_helper`，值为节点上可执行的
-`deploy/r13-rootless-docker` 的绝对路径。将该程序安装在节点已配置的
+`deploy/executors/harbor/r13-rootless-docker` 的绝对路径。将该程序安装在节点已配置的
 Docker 静态工具目录中，与 `docker/`、`docker-rootless-extras/` 同级。
 节点需为 SSH 用户配置 subordinate UID/GID，并提供 `ip`、Python 3.9+
 和支持 pidfd 的 Linux 内核。每个子任务有独立套接字和状态目录。
@@ -197,12 +197,12 @@ fixture configured for a no-model trial. Both tests exercise preflight,
 native execution, SSH result retrieval, and removal on the configured node.
 
 The AISBench source lock records exact file bytes. For a disposable checkout at
-the locked commit, run `python deploy/prepare_r13_aisbench_source.py <checkout>`
+the locked commit, run `python deploy/executors/aisbench/prepare_r13_aisbench_source.py <checkout>`
 from the repository root before packaging the image. The command reconstructs
 CRLF bytes only when the result exactly matches the recorded SHA-256 and stops
 on any other discrepancy.
 
-Build the Harbor private-daemon image with `deploy/r13-harbor.Dockerfile` from
+Build the Harbor private-daemon image with `deploy/executors/harbor/Dockerfile.r13-base` from
 the repository root. Set `HARBOR_BASE` to the local Harbor runner containing
 the locked tool and its `/opt/venvs/harbor` environment. Set `ADAPTOR_IMAGE` to
 the AISBench image built with the locked adaptor. Pin the resulting image ID

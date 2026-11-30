@@ -31,7 +31,7 @@ AutoEval 面向单团队、单工作空间。控制台提供「精度测评」�
 
 ### 打开本地页面并检查依赖
 
-准备 Node.js 22+、Python 3.12、uv、Docker / Docker Compose，以及可访问的 PostgreSQL、Temporal 和持久化 S3。首次从 `backend/.env.example` 建立 `backend/.env`，填写本地连接参数。已有配置请保留。开发 Compose 中的 Moto 用于协议测试，真实测评证据使用持久化存储。[后端配置](backend/README.md) · [存储启动与恢复](docs/development-recovery.md)
+准备 Node.js 22+、Python 3.12、uv、Docker / Docker Compose，以及可访问的 PostgreSQL、Temporal 和持久化 S3。首次从 `backend/.env.example` 建立 `backend/.env`，填写本地连接参数。已有配置请保留。开发 Compose 中的 Moto 用于协议测试，真实测评证据使用持久化存储。[后端配置](backend/README.md) · [部署入口与镜像索引](deploy/README.md) · [存储启动与恢复](docs/development-recovery.md)
 
 在仓库根目录打开 PowerShell，确认目标数据库，已有数据先备份，再启动 API：
 

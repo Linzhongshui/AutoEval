@@ -27,6 +27,7 @@ def test_one_list_global_statistics_and_legacy_detail_links():
                     "resource_kind": "customer_ssh",
                     "created_at": "2026-11-16T01:00:00Z",
                     "datasets": ["GPQA", "MMMU-Pro"],
+                    "sample_count": 10,
                 }
             ]
             extra = {
@@ -75,6 +76,9 @@ def test_one_list_global_statistics_and_legacy_detail_links():
         assert page.get_by_role("button", name="编排测评任务", exact=True).count() == 0
         assert "12" in page.get_by_label("筛选结果任务统计").inner_text()
         page.get_by_role("cell", name="GPQA、MMMU-Pro", exact=True).wait_for()
+        page.get_by_role("columnheader", name="样本数", exact=True).wait_for()
+        page.get_by_role("row").filter(has_text="GPQA、MMMU-Pro").get_by_role("cell", name="10", exact=True).wait_for()
+        assert "/evaluation-tasks/task" not in calls
         page.goto(base + "/#planned-run/task")
         page.wait_for_url("**/#run/task")
         results = page.get_by_label("数据集执行结果")

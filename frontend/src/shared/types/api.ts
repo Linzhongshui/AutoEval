@@ -3493,6 +3493,11 @@ export interface components {
             /** Datasets */
             datasets: string[];
             /**
+             * Sample Count
+             * @description 任务冻结清单中的计划样本总数
+             */
+            sample_count: number | null;
+            /**
              * Follow Up Enabled
              * @default false
              */

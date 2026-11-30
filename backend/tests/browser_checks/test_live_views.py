@@ -22,22 +22,29 @@ def test_task_and_report_details(live_page):
         expect(page.get_by_role("heading", name="性能负载与执行记录")).to_be_visible()
         return
     page.goto(url + "/#run/" + report["run_id"])
-    expect(page.get_by_role("heading", name="任务总览", exact=True)).to_be_visible()
+    expect(page.get_by_role("heading", name="执行摘要", exact=True)).to_be_visible()
     expect(page.locator("body")).not_to_contain_text("Invalid Date")
-    page.get_by_role("button", name="查看明细", exact=True).click()
-    page.get_by_role("button", name="Case 明细", exact=True).click()
-    expect(page.get_by_role("button", name="查询case历史", exact=True)).to_be_visible()
-    expect(page.get_by_label("回溯运行ID", exact=True)).to_have_count(0)
-    page.get_by_role("button", name="返回任务总览", exact=True).click()
+    datasets = page.get_by_role("region", name="数据集执行结果")
+    if datasets.count():
+        datasets.get_by_role("button", name="查看样本", exact=True).first.click()
+    expect(page.get_by_label("Case执行状态筛选")).to_be_visible()
     page.get_by_role("button", name="配置快照", exact=True).click()
     expect(page.get_by_role("heading", name="本次配置快照", exact=True)).to_be_visible()
-    page.goto(url + "/#report/" + report["id"])
-    expect(page.get_by_role("heading", name="数据集结果", exact=True)).to_be_visible()
-    page.get_by_role("button", name="查看结果", exact=True).click()
-    page.get_by_role("button", name="样本明细", exact=True).click()
-    expect(page.get_by_role("button", name="查询case历史", exact=True)).to_be_visible()
-    page.get_by_role("button", name="返回报告总览", exact=True).click()
-    expect(page.get_by_role("heading", name="数据集结果", exact=True)).to_be_visible()
+    page.get_by_role("link", name="查看报告", exact=True).click()
+    expect(page).to_have_url(url + "/#report/" + report["id"])
+    page.get_by_role("tab", name="数据集结果").click()
+    evidence = page.get_by_role("button", name="各数据集 Case 与恢复证据")
+    if evidence.count():
+        evidence.click()
+        expect(page.get_by_role("dialog").get_by_label("Case执行状态筛选")).to_be_visible()
+        page.keyboard.press("Escape")
+    else:
+        page.get_by_role("button", name="查看数据集结果与样本").click()
+        page.get_by_role("button", name="样本明细").click()
+        expect(page.get_by_label("Case执行状态筛选")).to_be_visible()
+        page.get_by_role("button", name="返回报告总览").click()
+    page.get_by_role("link", name="查看任务", exact=True).click()
+    expect(page.get_by_role("heading", name="执行摘要")).to_be_visible()
 
 
 def test_data_workbench_navigation(live_page):

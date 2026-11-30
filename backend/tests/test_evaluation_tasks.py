@@ -19,6 +19,7 @@ from autoeval.catalog.registry import Asset, AssetVersion
 from autoeval.entrypoints.api import create_app
 from autoeval.evaluation.evaluation_tasks import SubmitTask
 from autoeval.evaluation.models import DatasetExecution, DatasetExecutionEnvironment
+from autoeval.evaluation.sample_progress import planned_sample_count
 from autoeval.infrastructure.config import get_settings
 from autoeval.infrastructure.models import Base, EvaluationRun, Outbox, RunSnapshot
 from autoeval.planning import PlanInput, PlanningJob
@@ -71,6 +72,19 @@ def test_four_dataset_concurrency(request_model):
     assert request_model(**body).dataset_concurrency == 4
     with pytest.raises(ValidationError):
         request_model(**{**body, "dataset_concurrency": 0})
+
+
+@pytest.mark.parametrize(("snapshot", "expected"), [
+    ({"samples": ["a", "b"]}, 2),
+    ({"samples": []}, 0),
+    ({"inputs": {"tasks": [{"samples": ["a"]}, {"samples": ["a", "b"]}]}}, 3),
+    ({"inputs": {"tasks": [{"samples": ["a"]}, {}]}}, None),
+    ({"task_type": "performance", "inputs": {"tasks": [{"samples": []}]}}, None),
+    ({"fixture_environment": {"expected_cases": {"dataset": ["0", "1"]}}}, 2),
+    ({}, None),
+])
+def test_frozen_sample_count(snapshot, expected):
+    assert planned_sample_count(snapshot) == expected
 
 
 @pytest.mark.parametrize("observed,total", [(5, 5), (111, 113), (0, 5)])
@@ -368,6 +382,8 @@ async def test_unified_tasks_isolated_postgres(monkeypatch):
                 assert first["statistics"]["total"] == 2 and first["next_offset"] == 1
                 second = (await c.get("/api/autoeval/v1/evaluation-tasks?limit=1&offset=1")).json()
                 assert first["data"][0]["id"] != second["data"][0]["id"]
+                assert first["data"][0]["sample_count"] == second["data"][0]["sample_count"] == 2
+                assert detail["snapshot"]["sample_count"] == 2
                 assert (await c.get("/api/autoeval/v1/evaluation-tasks?state=completed")).json()[
                     "statistics"
                 ]["total"] == 0

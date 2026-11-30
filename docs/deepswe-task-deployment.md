@@ -10,7 +10,7 @@ git -c core.autocrlf=false archive --format=tar --output=deepswe-tasks.tar 0b9fa
 
 安装脚本在复制前校验 Lite 样本的验证脚本和测试补丁。Windows 工作区的 CRLF 转换会导致 Bash 解析失败，继而缺少原生评分文件。服务器使用该固定提交的独立目录作为只读挂载来源。
 
-在执行服务器运行：
+将[任务安装脚本](../deploy/executors/deepswe/install-deepswe-tasks.sh)复制到执行服务器，在脚本所在目录运行：
 
 ```sh
 sh install-deepswe-tasks.sh "$HOME/autoeval-platform/datasets/deepswe-v1.1-0b9fabbb/tasks" autoeval-automationbench-runner-shared
@@ -36,7 +36,7 @@ sh install-deepswe-tasks.sh "$HOME/autoeval-platform/datasets/deepswe-v1.1-0b9fa
 
 离线检查固定版 Harbor 的 MiniSwe 启动参数时，`deepseek/deepseek-flash` 保留了 `reasoning_effort=max` 与指定的接口地址，并走 Chat Completions 的参数分支。该检查截获了启动命令，没有调用模型。配置仍需验证 MiniSwe 到预算网关的完整请求链路。
 
-新版 Agent 基础镜像的默认 `python3` 指向验收目录，而且基础镜像中优先加载的适配器缺少受支持的 Git 版本身份。`deploy/Dockerfile.aisbench-harbor-agent` 将默认解释器指向镜像内的 Python 3.12，并复用精度镜像中的固定版适配器。已在执行节点关闭网络构建派生镜像，完整镜像 ID 见 `backend/tool-locks/aisbench-harbor-d97a8e7.json`。
+新版 Agent 基础镜像的默认 `python3` 指向验收目录，而且基础镜像中优先加载的适配器缺少受支持的 Git 版本身份。`deploy/executors/harbor/Dockerfile.aisbench-harbor-agent` 将默认解释器指向镜像内的 Python 3.12，并复用精度镜像中的固定版适配器。已在执行节点关闭网络构建派生镜像，完整镜像 ID 见 `backend/tool-locks/aisbench-harbor-d97a8e7.json`。
 
 使用派生镜像的默认 `python3`，以只读方式挂载任务源，DeepSWE 与 AutomationBench Lite 均通过工具和评分器身份、规划器和适配器版本、依赖及任务选择检查。MMMU-Pro 也在新版精度镜像中通过工具身份、依赖与数据文件检查。三项检查均关闭容器网络，未发起模型请求。控制台的资源绑定、网络容量和执行准入仍需按新版镜像验证。
 
@@ -78,9 +78,9 @@ DeepSWE 的 Harbor 作业 `d97a8e7-deepswe-paid-bounded-live` 执行了单个 tr
 
 ### R13 Harbor 私有 Docker 镜像预置
 
-任务 b06c2bbf 使用的 R13 镜像从 Harbor wheel 加载运行时，且未将镜像中的 AutomationBench 适配器加入 Python 导入路径。修复镜像由 `deploy/Dockerfile.r13-harbor` 构建，保留原入口，加载固定 Harbor 源码，并修正 AISBench runner 的异常日志调用。
+任务 b06c2bbf 使用的 R13 镜像从 Harbor wheel 加载运行时，且未将镜像中的 AutomationBench 适配器加入 Python 导入路径。修复镜像由 `deploy/executors/harbor/Dockerfile.r13-runner` 构建，保留原入口，加载固定 Harbor 源码，并修正 AISBench runner 的异常日志调用。
 
-每个任务的 Rootless Docker 都使用独立镜像仓库。服务器访问 Docker Hub 超时时，Harbor 的 Alpine 内核探测会失败，随后拒绝 DeepSWE 的 `no-network` 策略。`deploy/r13-harbor-rootless-docker.sh` 将已核对镜像 ID 的 Alpine 探测镜像和 egress sidecar 预置到私有仓库。执行配置须同时引用对应的 runner 镜像与预置 helper。
+每个任务的 Rootless Docker 都使用独立镜像仓库。服务器访问 Docker Hub 超时时，Harbor 的 Alpine 内核探测会失败，随后拒绝 DeepSWE 的 `no-network` 策略。`deploy/executors/harbor/r13-harbor-rootless-docker.sh` 将已核对镜像 ID 的 Alpine 探测镜像和 egress sidecar 预置到私有仓库。执行配置须同时引用对应的 runner 镜像与预置 helper。
 
 服务器验证通过了适配器导入、私有 Docker 镜像预置、Harbor 内核探测，以及 sidecar 在 `no-network` 模式启动并安装 nftables 规则。本次验证使用临时容器，未调用模型或运行真实样本。
 
@@ -91,13 +91,17 @@ DeepSWE 的 Harbor 作业 `d97a8e7-deepswe-paid-bounded-live` 执行了单个 tr
 在执行服务器上保留 R13 基础镜像和固定版本的 Harbor 构建镜像，从仓库根目录按顺序构建：
 
 ```sh
-docker build -f deploy/Dockerfile.aisbench-harbor-agent -t autoeval/aisbench-harbor:d97a8e7-f59cb89-agent-container-fix deploy
-python3 deploy/harbor-egress/build_sidecar.py
-docker build -f deploy/Dockerfile.r13-harbor -t autoeval/r13-harbor:egress-timeouts-v1 deploy
+docker build -f deploy/executors/harbor/Dockerfile.aisbench-harbor-agent -t autoeval/aisbench-harbor:d97a8e7-f59cb89-agent-container-fix deploy/executors/harbor
+python3 deploy/executors/harbor/egress/build_sidecar.py
+# 需要映射目标执行账号时同时设置 RUNNER_UID 和 RUNNER_GID；按部署配置设置模型服务 HTTPS origin
+docker build -f deploy/executors/harbor/Dockerfile.r13-runner \
+  --build-arg RUNNER_UID="${RUNNER_UID:-}" --build-arg RUNNER_GID="${RUNNER_GID:-}" \
+  --build-arg DEEPSWE_MODEL_ORIGIN="${DEEPSWE_MODEL_ORIGIN:-}" \
+  -t autoeval/r13-harbor:egress-timeouts-v1 deploy/executors/harbor
 docker tag alpine@sha256:5b10f432ef3da1b8d4c7eb6c487f2f5a8f096bc91145e68878dd4a5019afde11 autoeval/harbor-kernel-probe:alpine-3.23.4
 ```
 
-构建所需基础镜像、sidecar 新标签与固定 ID 见[发布清单](../deploy/harbor-egress/release.json)。预置 helper 会核验探测镜像与新版 sidecar 的完整 ID。以 0700 安装 helper 到原 `autoeval-rootless-docker` 所在目录，使用新文件名 `autoeval-rootless-docker-egress-v1`。配置、实测和回退方法见 [Harbor egress 超时部署说明](../deploy/harbor-egress/README.md)。
+构建所需基础镜像、sidecar 新标签与固定 ID 见[发布清单](../deploy/executors/harbor/egress/release.json)。预置 helper 会核验探测镜像与新版 sidecar 的完整 ID。以 0700 安装 helper 到原 `autoeval-rootless-docker` 所在目录，使用新文件名 `autoeval-rootless-docker-egress-v1`。配置、实测和回退方法见 [Harbor egress 超时部署说明](../deploy/executors/harbor/egress/README.md)。
 
 备份执行资源配置文件后，以一次原子替换同时更新 Harbor executor 的 `image_id` 和 `rootless_docker_helper`。镜像 ID 通过 `docker image inspect` 获取。回滚时恢复备份文件，并从 API 和执行 worker 分别核对两项配置。已提交任务引用自己的冻结快照，回滚或切换资源配置时应先核对该资源上仍在等待或执行的任务。
 
@@ -114,4 +118,4 @@ docker tag alpine@sha256:5b10f432ef3da1b8d4c7eb6c487f2f5a8f096bc91145e68878dd4a5
 
 ## e968d1b 执行镜像的离线 Agent
 
-使用 `offline-e968d1b-20261126` 的节点按[执行镜像更新与验证](../deploy/deepswe-e968d1b/README.md)更换执行模板，并同步核对外部挂载的 AISBench runner。
+使用 `offline-e968d1b-20261126` 的节点按[执行镜像更新与验证](../deploy/executors/deepswe/e968d1b/README.md)更换执行模板，并同步核对外部挂载的 AISBench runner。

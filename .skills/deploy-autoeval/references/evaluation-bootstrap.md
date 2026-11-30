@@ -49,7 +49,7 @@ mkdir -m 0755 "$ASSETS"      # ASSETS 直接位于 PRIVATE 下；必须是新的
 | GPQA | `$ASSETS/gpqa` → `/benchmark/ais_bench/datasets/gpqa` | `gpqa_diamond.csv` 是完整 Diamond 数据，198 项；用发布的 `backend/tool-locks/gpqa-source.json` 验 CSV。按固定提交单独取源时还要核对 ZIP 和许可文件。 |
 | MMMU-Pro | `$ASSETS/mmmu` → `/benchmark/ais_bench/datasets/mmmu_pro` | `MMMU_Pro_10c.tsv` 为 1,730 项、140,919,931 字节，图像随文件提供；核对数据包摘要。执行镜像使用 `031a793` 系列的工具和评分器。源机快照已用断网的新容器，仅挂该 TSV，实际加载全部 1,730 条并获取 content 与 answer。原挂载 `/home/yanhe/agent_deps` 可从本组合的模板省去。此次检查为只读根镜像设置了 `BFCL_PROJECT_ROOT=/tmp`；新节点若报 BFCL 缓存目录无写权限，在派生镜像中将此变量设为可写的 `/tmp`。 |
 | AutomationBench | `$ASSETS/automationbench/tasks` → `/home/chenluwen/autoeval-automationbench-acceptance-20261116/tasks-public` | 右侧为快照编译所用的容器路径；保留 `_runtime` 和原生文件布局，核对 600 个任务。其他标准输入若锁了不同路径，调整挂载目标并重新预检。 |
-| DeepSWE | `$ASSETS/deepswe/tasks` → `/data/deep-swe/tasks`，`$ASSETS/wheelhouse` → `/acceptance/deepswe-lite-wheelhouse-20261120` | 固定提交 `0b9fabbb63b9104d678fe965e1632f2dd9eaa2ea` 共 113 个任务，Lite 样本为 `abs-module-cache-flags`。保留 Git 原始 LF；`deploy/intranet/install-deepswe-tasks.sh` 包含验证脚本及补丁哈希。wheelhouse 对应 Python 3.12、MiniSwe 2.4.6，含 `requirements.lock`、wheels 和 `sha256sums`。 |
+| DeepSWE | `$ASSETS/deepswe/tasks` → `/data/deep-swe/tasks`，`$ASSETS/wheelhouse` → `/acceptance/deepswe-lite-wheelhouse-20261120` | 固定提交 `0b9fabbb63b9104d678fe965e1632f2dd9eaa2ea` 共 113 个任务，Lite 样本为 `abs-module-cache-flags`。保留 Git 原始 LF；`deploy/executors/deepswe/install-deepswe-tasks.sh` 包含验证脚本及补丁哈希。wheelhouse 对应 Python 3.12、MiniSwe 2.4.6，含 `requirements.lock`、wheels 和 `sha256sums`。 |
 
 ~~~bash
 set -euo pipefail
@@ -63,7 +63,7 @@ test "$(find "$ASSETS/deepswe/tasks" -mindepth 1 -maxdepth 1 -type d | wc -l)" -
 
 按所选数据集执行对应命令。Harbor 额外需要 `$ASSETS/rootless/bin/{autoeval-rootless-docker,autoeval-rootless-docker-seeded}` 和同级 `docker/`、`docker-rootless-extras/` 程序目录。SSH 账号需要运行宿主 Docker、SFTP、`/usr/bin/python3`，能创建自有的工作目录和 `/var/tmp/autoeval-harbor-job-<UUID>`。检查目标用户的从属 UID/GID 段、`newuidmap` 和 `newgidmap`，宿主须支持非特权用户命名空间、RootlessKit 所需网络以及私有 Docker 数据目录空间。核实 Docker 地址池可用容量，下文按实际值传入。
 
-在目标执行账号下检查 `id -u`、`id -g`、镜像内的 `getent passwd`/`getent group` 以及挂载读权限；根用户能列目录并不能证明分片账号能打开题目、读取 `_runtime` 或写 trial。Harbor 通过 helper 为每个分片创建私有 daemon，用同一路径共享任务目录；不复制旧 socket、daemon 数据或源机用户身份。若预置镜像缺目标用户或 Agent 阶段允许的模型源不同，用 `deploy/Dockerfile.r13-harbor` 按 `docs/deepswe-task-deployment.md` 同步准备固定基镜像并传 `RUNNER_UID`、`RUNNER_GID` 和需要的 `DEEPSWE_MODEL_ORIGIN` 重新构建，记录新 ID。`AE_DEEPSWE_MODEL_ORIGIN` 须匹配模型或预算网关的实际 HTTPS origin。
+在目标执行账号下检查 `id -u`、`id -g`、镜像内的 `getent passwd`/`getent group` 以及挂载读权限；根用户能列目录并不能证明分片账号能打开题目、读取 `_runtime` 或写 trial。Harbor 通过 helper 为每个分片创建私有 daemon，用同一路径共享任务目录；不复制旧 socket、daemon 数据或源机用户身份。若预置镜像缺目标用户或 Agent 阶段允许的模型源不同，用 `deploy/executors/harbor/Dockerfile.r13-runner` 按 `docs/deepswe-task-deployment.md` 同步准备固定基镜像并传 `RUNNER_UID`、`RUNNER_GID` 和需要的 `DEEPSWE_MODEL_ORIGIN` 重新构建，记录新 ID。`AE_DEEPSWE_MODEL_ORIGIN` 须匹配模型或预算网关的实际 HTTPS origin。
 
 在使用 Harbor 的执行节点，从已核验标签生成未压缩的 Docker tar。下面两个例子对应 AutomationBench 和固定的 DeepSWE Lite 样本，各按需执行。已有文件先与发布清单核对；原子发布或保留旧发行目录，避免改写在途分片正在使用的文件。
 
@@ -157,7 +157,7 @@ docker run --rm --pull=never --network none --entrypoint sh "$EXEC_IMAGE_ID" -ec
 
 **离线工具供应与修复**
 
-- 原版阻断外网的执行路径不会临时克隆 GitHub。准确率镜像构建时须带固定 `/benchmark/.git`、AISBench 依赖、带真实 VCS 元数据的 Adaptor 以及可执行的 `autoeval-adaptor`。若预检报 `adaptor_revision_mismatch`，在构建机取锁定提交的 Git bundle（含该提交及 refs），在发行构建上下文还原工作树和 `.git`；依照 `deploy/r13-aisbench.Dockerfile` 由目标 Python 通过 `pip install --no-index --no-deps --no-build-isolation git+file://…@<commit>` 安装进派生镜像并复核元数据。先核实基础镜像已有对应构建/运行依赖。将修复后的镜像连同 ID、校验清单带入目标并重新生成模板。不要把不同数据集工具提交一次套用到全部镜像。
+- 原版阻断外网的执行路径不会临时克隆 GitHub。准确率镜像构建时须带固定 `/benchmark/.git`、AISBench 依赖、带真实 VCS 元数据的 Adaptor 以及可执行的 `autoeval-adaptor`。若预检报 `adaptor_revision_mismatch`，在构建机取锁定提交的 Git bundle（含该提交及 refs），在发行构建上下文还原工作树和 `.git`；依照 `deploy/executors/aisbench/r13-aisbench.Dockerfile` 由目标 Python 通过 `pip install --no-index --no-deps --no-build-isolation git+file://…@<commit>` 安装进派生镜像并复核元数据。先核实基础镜像已有对应构建/运行依赖。将修复后的镜像连同 ID、校验清单带入目标并重新生成模板。不要把不同数据集工具提交一次套用到全部镜像。
 - `PlanningRemoteContainer` 只在后端已安装 Planner 的版本验证通过时才把 `autoeval_planner/` 和发行元数据复制到调用方 `<runtime_root>/<内容哈希>/deps`，在该远端 Python 命令的 `PYTHONPATH` 前置此目录。后端离线 Dockerfile 已为 `tool-locks` 的包相对路径建立链接。若 `runtime_files()` 出错，修复实际发布镜像的 wheel、锁文件或链接。规划锚点用可写 `/tmp/autoeval-planning-runtime`；Harbor 分片则用属于其 SSH 用户的 `/var/tmp/autoeval-harbor-job-<UUID>`。不用源容器 `/tmp`、用户 venv 或宿主 site-packages 作为依赖源。
 - 对最终 Harbor 镜像以分片身份运行下面的离线导入，检查解释器、两个 Agent、Docker CLI 和任务配置加载器。`PYTHONPATH` 与 `PATH` 要在镜像内可继承；该发布的模板只转交 `AE_HARBOR_NETWORK_CAPACITY` 和 `AE_VALIDATED_DATASETS` 两类环境字段。随意在模板里加 `PYTHONPATH`、模型密钥或安装命令不会修复镜像。
 
@@ -171,7 +171,7 @@ docker run --rm --pull=never --network none --user "$(id -u):$(id -g)" \
 
 本次源机已在不挂载历史 Python 依赖的断网临时容器中，逐一核对三个最终镜像的 Adaptor 提交和 AISBench HEAD；Harbor 还以源机实际 SSH UID/GID 成功导入以上两个 Agent。这些结果用于选择可携带的制品，目标节点的权限与预检仍单独记录。
 
-完整重建 `deploy/Dockerfile.r13-harbor` 需要两个历史 `FROM`；2026-11-24 清单没有收录其中 `autoeval/aisbench-harbor:d97a8e7-f59cb89-agent-container-fix`。若只有目标 UID/GID 或 DeepSWE 模型源不同，从已核验、具备上述 Agent 的最终镜像派生即可。以下在目标节点执行，`HARBOR_IMAGE_ID` 取已核对的最终镜像 ID，`MODEL_ORIGIN` 为批准的 HTTPS 源（仅协议、域名、可选端口）。用新构建上下文和未被占用的目标标签；本机 Docker builder 须使用已导入镜像所在的存储。
+完整重建 `deploy/executors/harbor/Dockerfile.r13-runner` 需要两个历史 `FROM`；2026-11-24 清单没有收录其中 `autoeval/aisbench-harbor:d97a8e7-f59cb89-agent-container-fix`。若只有目标 UID/GID 或 DeepSWE 模型源不同，从已核验、具备上述 Agent 的最终镜像派生即可。以下在目标节点执行，`HARBOR_IMAGE_ID` 取已核对的最终镜像 ID，`MODEL_ORIGIN` 为批准的 HTTPS 源（仅协议、域名、可选端口）。用新构建上下文和未被占用的目标标签；本机 Docker builder 须使用已导入镜像所在的存储。
 
 ~~~bash
 set -euo pipefail

@@ -6,7 +6,7 @@ import pytest
 
 @pytest.fixture
 def model_network(monkeypatch):
-    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "deploy"))
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "deploy/executors/harbor"))
     monkeypatch.setenv("AE_DEEPSWE_MODEL_ORIGIN", "https://model.example")
     import harbor_model_network
 

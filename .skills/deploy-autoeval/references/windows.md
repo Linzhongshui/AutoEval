@@ -22,11 +22,13 @@ Get-NetTCPConnection -State Listen | Where-Object LocalPort -in 5432,7233,9000,9
 ## 配置和持久化基础设施
 
 ~~~powershell
-if (!(Test-Path deploy/.env)) { Copy-Item deploy/.env.example deploy/.env }
+$composeEnv = 'deploy/local/.env'
+if (!(Test-Path $composeEnv) -and (Test-Path deploy/.env)) { $composeEnv = 'deploy/.env' }
+if (!(Test-Path $composeEnv)) { Copy-Item deploy/local/.env.example $composeEnv }
 if (!(Test-Path backend/.env)) { Copy-Item backend/.env.example backend/.env }
 ~~~
 
-在本机受保护编辑器中填写两个文件。deploy/.env 的 AE_DB_PASSWORD 与 backend/.env 的 AE_DATABASE_URL 口令一致，URL 中的特殊字符需编码；两边 S3 键一致。backend/.env 设 AE_ENVIRONMENT=development、AE_AUTH_MODE=local、AE_TEMPORAL_ADDRESS=127.0.0.1:7233、目标命名空间（默认 default）、AE_S3_ENDPOINT=http://127.0.0.1:9002 和约定的桶名。清查当前 shell 同名环境变量是否覆盖文件，只列键名。首次使用的外部 evidence 卷可创建；升级找不到原卷时，应核实或恢复原数据，不能用空卷续跑。
+在本机受保护编辑器中填写两个文件。所选 `$composeEnv` 的 AE_DB_PASSWORD 与 backend/.env 的 AE_DATABASE_URL 口令一致，URL 中的特殊字符需编码；两边 S3 键一致。backend/.env 设 AE_ENVIRONMENT=development、AE_AUTH_MODE=local、AE_TEMPORAL_ADDRESS=127.0.0.1:7233、目标命名空间（默认 default）、AE_S3_ENDPOINT=http://127.0.0.1:9002 和约定的桶名。清查当前 shell 同名环境变量是否覆盖文件，只列键名。首次使用的外部 evidence 卷可创建；升级找不到原卷时，应核实或恢复原数据，不能用空卷续跑。
 
 ~~~powershell
 # 在确认卷和项目身份后，首次安装设 $deploymentMode='fresh'，升级设为 'upgrade'
@@ -44,14 +46,14 @@ if ($deploymentMode -eq 'upgrade') {
     if ($volumes -notcontains $requiredVolume) { throw "业务卷缺失 $requiredVolume" }
   }
 }
-docker compose --env-file deploy/.env -f deploy/compose.yaml up -d postgres temporal
+docker compose --env-file $composeEnv -f deploy/local/compose.yaml up -d postgres temporal
 if ($LASTEXITCODE -ne 0) { throw '数据库或 Temporal 启动失败' }
-docker compose --env-file backend/.env -f deploy/compose.storage-durable.yaml up -d storage
-docker compose --env-file deploy/.env -f deploy/compose.yaml exec -T postgres pg_isready -U autoeval
-docker compose --env-file backend/.env -f deploy/compose.storage-durable.yaml ps
+docker compose --env-file backend/.env -f deploy/local/compose.storage-durable.yaml up -d storage
+docker compose --env-file $composeEnv -f deploy/local/compose.yaml exec -T postgres pg_isready -U autoeval
+docker compose --env-file backend/.env -f deploy/local/compose.storage-durable.yaml ps
 ~~~
 
-两个 Compose 文件分别启动；基础文件的 storage 在 9000 提供 Moto，仅在隔离协议测试需要时单独运行 docker compose --env-file deploy/.env -f deploy/compose.yaml up -d storage。业务端使用 9002。历史环境若指向 Moto，先按 docs/development-recovery.md 停写、预览对象迁移和逐对象比对，再切换后端。不要只改 endpoint。Temporal 起不来时核对 temporal-data-init 的退出状态、持久卷和 7233 监听。
+两个 Compose 文件分别启动；基础文件的 storage 在 9000 提供 Moto，仅在隔离协议测试需要时单独运行 docker compose --env-file $composeEnv -f deploy/local/compose.yaml up -d storage。业务端使用 9002。历史环境若指向 Moto，先按 docs/development-recovery.md 停写、预览对象迁移和逐对象比对，再切换后端。不要只改 endpoint。Temporal 起不来时核对 temporal-data-init 的退出状态、持久卷和 7233 监听。
 
 ## 应用及后台
 

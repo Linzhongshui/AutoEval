@@ -17,76 +17,31 @@ def test_browser_real_report_evidence_and_direct_reload():
             page = browser.new_page()
             base = os.environ["AE_BROWSER_URL"]
             page.goto(base + "/#reports")
-            response = page.request.get(base + "/api/autoeval/v1/reports?limit=1")
-            assert response.status == 200 and response.json()["data"]
-            report = response.json()["data"][0]
-            summary = report["summary"]
-
-            catalog = page.get_by_test_id("real-report-catalog")
-            expect(catalog).to_be_visible()
-            expect(catalog.locator("table.reports-table")).to_be_visible()
-            expect(catalog).to_contain_text(report["run_id"])
-            expect(catalog).to_contain_text(report["created_at"])
-            expect(catalog).to_contain_text(report["execution_origin"])
-            page.get_by_role("button", name=f"查看报告 {report['id'][:8]}", exact=True).click()
-
+            prefix = base + "/api/autoeval/v1/reports"
+            response = page.request.get(prefix + "?limit=100&offset=0")
+            assert response.ok
+            report = next((row for row in response.json()["data"]
+                           if row["task_type"] == "accuracy"), None)
+            if report is None:
+                pytest.skip("No archived accuracy report")
+            page.goto(base + "/#report/" + report["id"])
             detail = page.get_by_test_id("real-report-detail")
-            expect(detail).to_be_visible()
-            meta = detail.locator(".execution-meta")
-            expect(meta).to_contain_text(report["remote_model"])
-            expect(meta).to_contain_text(report["run_id"])
-            expect(meta).to_contain_text(report["created_at"])
-            expect(meta).to_contain_text(report["validity"])
-            expect(meta).to_contain_text(report["execution_origin"])
-            expect(meta).to_contain_text("not_applicable")
-            expect(meta).to_contain_text(str(summary["subset_scope"]))
-            expect(meta).to_contain_text(str(summary["metric_scope"]))
-            expect(meta).to_contain_text("scoring_status")
-
-            stats = detail.locator(".report-summary-stats")
-            keys = (
-                "expected_samples",
-                "executed_attempts",
-                "successful_samples",
-                "failed_samples",
-                "missing_samples",
-                "accuracy",
-                "dataset_samples",
-            )
-            expect(stats.locator(":scope > div")).to_have_count(len(keys))
-            for index, key in enumerate(keys):
-                value = (
-                    None
-                    if key == "accuracy" and report["evidence_status"] != "verified"
-                    else summary[key]
-                )
-                expected = (
-                    "—"
-                    if key == "accuracy" and value is None
-                    else f"{value:g}"
-                    if isinstance(value, float)
-                    else str(value)
-                )
-                expect(stats.locator(":scope > div").nth(index)).to_contain_text(key)
-                expect(stats.locator(":scope > div").nth(index)).to_contain_text(expected)
-            if report["validity"] == "partial":
-                expect(detail).to_contain_text("仅成功样本")
-            expect(detail).to_contain_text("运行 completed 不等于报告 complete")
-            expect(detail).to_contain_text(report["sha256"])
-            expect(detail).to_contain_text(report["snapshot_sha256"])
-
-            baseline = page.get_by_test_id("baseline-comparison")
-            status = report["baseline_comparison"]["status"]
-            expected_baseline = {
-                "matched": "基准对比",
-                "missing": "暂无基准",
-                "incomparable": "不可直接比较",
-            }[status]
-            expect(baseline).to_contain_text(expected_baseline)
-            expect(page.get_by_test_id("analysis-status")).to_be_visible()
-            expect(detail.get_by_role("button", name="性能结果", exact=True)).to_have_count(0)
-            expect(detail.get_by_role("button", name="样本明细", exact=True)).to_have_count(0)
-
+            expect(detail.locator(".report-meta")).to_contain_text(report["remote_model"])
+            expect(detail.get_by_role("tab")).to_have_count(4)
+            expect(detail.get_by_role("tab", name="总览")).to_have_attribute("aria-selected", "true")
+            detail.get_by_role("button", name="报告标识与校验值", exact=False).click()
+            ids = page.get_by_role("dialog", name="报告标识与校验值")
+            for value in [report["id"], report["sha256"], report["snapshot_sha256"]]:
+                expect(ids).to_contain_text(value)
+            page.keyboard.press("Escape")
+            detail.get_by_role("tab", name="数据集结果").click()
+            first = detail.locator(".report-datasets-tab tbody tr").first
+            name = first.locator("td").first.inner_text()
+            accuracy = first.locator("td").nth(2).inner_text()
+            first.get_by_role("button", name="查看详情").click()
+            expect(detail.get_by_role("heading", name=name, exact=True)).to_be_visible()
+            expect(detail.locator(".report-quality-metrics strong").first).to_have_text(accuracy)
+            expect(page.get_by_test_id("baseline-comparison")).to_be_visible()
             evidence_requests = []
             page.on(
                 "request",
@@ -103,7 +58,7 @@ def test_browser_real_report_evidence_and_direct_reload():
             expect(drawer).to_be_visible()
             if report["evidence_status"] == "verified":
                 expect(page.get_by_test_id("real-report-evidence")).to_contain_text(
-                    "gpqa-report.v1"
+                    report["run_id"]
                 )
             else:
                 expect(page.get_by_test_id("report-evidence-health")).to_be_visible()

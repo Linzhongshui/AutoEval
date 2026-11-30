@@ -33,16 +33,14 @@ def test_task_and_report_details(live_page):
     page.get_by_role("link", name="查看报告", exact=True).click()
     expect(page).to_have_url(url + "/#report/" + report["id"])
     page.get_by_role("tab", name="数据集结果").click()
-    evidence = page.get_by_role("button", name="各数据集 Case 与恢复证据")
-    if evidence.count():
-        evidence.click()
-        expect(page.get_by_role("dialog").get_by_label("Case执行状态筛选")).to_be_visible()
-        page.keyboard.press("Escape")
-    else:
-        page.get_by_role("button", name="查看数据集结果与样本").click()
-        page.get_by_role("button", name="样本明细").click()
-        expect(page.get_by_label("Case执行状态筛选")).to_be_visible()
-        page.get_by_role("button", name="返回报告总览").click()
+    first_dataset = page.locator(".report-datasets-tab tbody tr").first
+    dataset_key = first_dataset.locator("td").first.inner_text()
+    first_dataset.get_by_role("button", name="查看详情").click()
+    expect(page.get_by_role("heading", name=dataset_key, exact=True)).to_be_visible()
+    page.get_by_role("button", name="样本明细").click()
+    expect(page.get_by_label("Case执行状态筛选")).to_be_visible()
+    page.get_by_role("button", name="返回数据集结果").click()
+    expect(page.get_by_role("tab", name="数据集结果")).to_have_attribute("aria-selected", "true")
     page.get_by_role("link", name="查看任务", exact=True).click()
     expect(page.get_by_role("heading", name="执行摘要")).to_be_visible()
 

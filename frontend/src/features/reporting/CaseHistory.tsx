@@ -1,3 +1,4 @@
+import { ReportHint } from "./ReportHint";
 import type { components } from "../../shared/types/api";
 import { formatDuration } from "../../shared/format";
 import { TableWrap } from "../../shared/ui/TableWrap";
@@ -63,9 +64,10 @@ function attemptDuration(seconds: number | null | undefined, taskView: boolean, 
   return taskView ? formatDuration(seconds, true) : `${seconds} 秒`;
 }
 
-export function CaseHistory({ initialRun = "", datasets = [], taskView = false, filterRequest, showPending, onRetry, onBatchRetry }: {
+export function CaseHistory({ initialRun = "", datasets = [], fixedDataset, taskView = false, filterRequest, showPending, onRetry, onBatchRetry }: {
   initialRun?: string;
   datasets?: string[];
+  fixedDataset?: string;
   taskView?: boolean;
   filterRequest?: { dataset: string; state: string };
   showPending?: boolean;
@@ -73,16 +75,19 @@ export function CaseHistory({ initialRun = "", datasets = [], taskView = false, 
   onRetry?: (datasetKey: string, sampleId: string) => void;
 }) {
   const [checked, setChecked] = useState<Map<string, CaseTarget>>(() => new Map());
-  const [dataset, setDataset] = useState("");
+  const [datasetFilter, setDataset] = useState("");
+  const dataset = fixedDataset ?? datasetFilter;
   const [revision, setRevision] = useState("");
   const [revisions, setRevisions] = useState<{id: string; dataset_key: string; created_at: string}[]>([]);
   useEffect(() => {
     setRevision(""); setRevisions([]);
     if (!initialRun) return;
     const c = new AbortController();
-    apiGet<{id: string; dataset_key: string; created_at: string}[]>(`/runs/${initialRun}/result-revisions`, c.signal).then(setRevisions).catch(() => {});
+    apiGet<{id: string; dataset_key: string; created_at: string}[]>(`/runs/${initialRun}/result-revisions`, c.signal)
+      .then(items => { if (!c.signal.aborted) setRevisions(fixedDataset ? items.filter(item => item.dataset_key === fixedDataset) : items); })
+      .catch(() => {});
     return () => c.abort();
-  }, [initialRun]);
+  }, [initialRun, fixedDataset]);
   const [pending, setPending] = useState<components["schemas"]["FollowUpPreview"]["samples"]>([]);
   const [pendingError, setPendingError] = useState(false);
   useEffect(() => {
@@ -242,7 +247,7 @@ export function CaseHistory({ initialRun = "", datasets = [], taskView = false, 
   const body = (
     <>
       <div className="case-history-heading">
-        <div>{taskView ? <h2>样本执行记录</h2> : <h3>样本执行记录</h3>}{!taskView && <p className="muted">每次尝试独立保留执行结果、原始证据和 Agent 轨迹。</p>}</div>
+        <div>{taskView ? <h2>样本执行记录</h2> : <h3>样本执行记录 <ReportHint label="样本记录">每次尝试分别保留执行状态、评分与证据。缺少评分时显示未提供。</ReportHint></h3>}</div>
         {taskView && toolbar}
         {!taskView && rows.some(row => row.trace_url) && <span className="case-trace-hint"><Workflow size={15} aria-hidden="true" />在新标签页查看 Agent 轨迹</span>}
       </div>
@@ -258,7 +263,6 @@ export function CaseHistory({ initialRun = "", datasets = [], taskView = false, 
       {!taskView && toolbar}
       {(!taskView || (message && !pendingPage.length)) && <p className="case-history-message" role="status">
         {pendingPage.length ? `已加载 ${rows.length} 条执行记录 · ${pendingPage.length} 个无执行记录的样本` : message}
-        {!taskView && <span>执行状态与评分分别记录，缺少评分不补零。</span>}
       </p>}
       {(rows.length > 0 || pendingPage.length > 0) && (
         <TableWrap data-testid="case-attempts">

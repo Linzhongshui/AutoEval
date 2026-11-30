@@ -61,7 +61,7 @@ def test_standard_preview_import_mapping_and_compilation_drawers(browser_page, w
         page.get_by_label("规划模型服务", exact=True).click()
         page.get_by_text("fixture", exact=True).click()
         page.get_by_text("管理配置与清单 · 缺少配置时在此维护").click()
-        page.get_by_role("button", name="配置标准输入", exact=True).click()
+        page.get_by_role("button", name="配置标准", exact=True).click()
     else:
         page.get_by_role("button", name="标准仓输入", exact=True).click()
     expect(page.get_by_text("暂无标准仓输入版本", exact=True)).to_be_visible()
@@ -132,6 +132,6 @@ def test_standard_preview_import_mapping_and_compilation_drawers(browser_page, w
     page.get_by_role("button", name="关闭查看输入详情").click()
     expect(page.get_by_text("最近快照：输入齐备", exact=True)).to_be_visible()
     if from_console:
-        page.get_by_role("button", name="关闭配置标准输入").click()
+        page.get_by_role("button", name="关闭配置标准").click()
         page.get_by_label("启用 GPQA").check()
         expect(page.get_by_label("GPQA 执行配置")).to_have_value("ready")

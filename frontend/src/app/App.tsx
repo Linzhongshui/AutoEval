@@ -25,6 +25,7 @@ import {
   GraduationCap,
   Home,
   Info,
+  LogIn,
   PanelsTopLeft,
   Play,
   SlidersHorizontal,
@@ -153,15 +154,9 @@ export function App() {
   if (auth.status === "loading") {
     return <div className="login-shell"><p className="login-loading" role="status">正在校验登录状态…</p></div>;
   }
-  if (loginPage) {
-    return (
-      <div className="login-shell">
-        <LoginPage error={loginError} onEnter={() => go("console")} localMode={localMode} providers={providers} onRetry={retryAuth} />
-      </div>
-    );
-  }
   if (auth.status === "error") {
     // 后端确认身份失败（网络/5xx）：不能确认身份就不放行，提供重试而不是放游客进入。
+    // 显式登录页同样先经过这里，避免 /auth/me 失败时登录方式无法加载、永远停在“正在读取登录方式”。
     return (
       <div className="login-shell">
         <div className="login-page">
@@ -177,6 +172,43 @@ export function App() {
             </button>
           </div>
         </div>
+      </div>
+    );
+  }
+  if (loginPage) {
+    if (auth.status === "signed-in") {
+      // 已登录用户直达登录页：不再读取登录方式，展示当前身份并提供进入控制台入口
+      return (
+        <div className="login-shell">
+          {localMode ? (
+            <LoginPage
+              error={null}
+              onEnter={() => go("console")}
+              localMode
+              providers={providers}
+              onRetry={retryAuth}
+            />
+          ) : (
+            <div className="login-page">
+              <div className="login-card" role="status">
+                <img className="login-logo" src="/brand/autoeval-logo.svg" alt="AutoEval" />
+                <h1>已登录</h1>
+                <p className="login-sub">
+                  当前已以 {auth.user.display_name || auth.user.login} 登录，无需重复登录。
+                </p>
+                <button className="primary" type="button" onClick={() => go("console")}>
+                  <LogIn size={16} />
+                  进入控制台
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      );
+    }
+    return (
+      <div className="login-shell">
+        <LoginPage error={loginError} onEnter={() => go("console")} localMode={false} providers={providers} onRetry={retryAuth} />
       </div>
     );
   }

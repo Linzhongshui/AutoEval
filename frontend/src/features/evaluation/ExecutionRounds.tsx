@@ -48,25 +48,24 @@ function ShardLog({ runId, number, shardId }: { runId: string; number: number; s
 }
 
 export function ExecutionRounds({ runId, state }: { runId: string; state: string }) {
-  const [open, setOpen] = useState(false);
-  const [rounds, setRounds] = useState<Round[]>([]);
+  const [rounds, setRounds] = useState<Round[] | null>(null);
   const [error, setError] = useState(false);
   useEffect(() => {
-    if (!open) return;
     const controller = new AbortController();
     setError(false);
-    setRounds([]);
+    setRounds(null);
     apiGet<{ rounds: Round[] }>(`/evaluation-tasks/${encodeURIComponent(runId)}/rounds`, controller.signal)
       .then(result => setRounds(result.rounds))
       .catch(() => { if (!controller.signal.aborted) setError(true); });
     return () => controller.abort();
-  }, [runId, state, open]);
+  }, [runId, state]);
 
-  return <details onToggle={event => setOpen(event.currentTarget.open)}>
-    <summary>执行轮次</summary>
+  return <section className="run-section" aria-label="执行轮次">
+    <h3>执行轮次</h3>
     {error && <p role="alert">无法读取执行轮次。</p>}
-    {!error && !rounds.length && <p role="status">正在读取执行轮次…</p>}
-    <ol>{rounds.map(round => <li key={round.number}>
+    {!error && !rounds && <p role="status">正在读取执行轮次…</p>}
+    {rounds?.length === 0 && <p>暂无执行轮次。</p>}
+    <ol>{rounds?.map(round => <li key={round.number}>
       <strong>第 {round.number} 轮 · {round.target?.cases ? "批量重试" : operations[round.operation] ?? round.operation}</strong>
       {round.state && <span> · {states[round.state] ?? round.state}</span>}
       {round.target?.cases && <details><summary>重试 {round.target.cases.length} 个样本</summary>
@@ -81,7 +80,7 @@ export function ExecutionRounds({ runId, state }: { runId: string; state: string
         {["succeeded", "failed", "cancelled"].includes(shard.state)
           && <ShardLog runId={runId} number={round.number} shardId={shard.id} />}
       </li>)}</ul>}
-      {round.report_id && <a href={`#report/${round.report_id}`}>查看本轮报告</a>}
+      {round.report_id && <a className="link round-report-link" href={`#report/${round.report_id}`}>查看本轮报告</a>}
     </li>)}</ol>
-  </details>;
+  </section>;
 }

@@ -60,9 +60,3 @@ export function datasetSampleProgress(dataset?: DatasetResult) {
     stale: observation.stale === true,
   };
 }
-
-export function datasetProgress(dataset: DatasetResult) {
-  const p = datasetSampleProgress(dataset);
-  if (p) return `已完成 ${p.finish_count}/${p.total_count}${p.stale ? "（已过期）" : ""}`;
-  return dataset.summary?.progress ? "执行状态已采集，等待样本计数" : "未采集样本进度";
-}

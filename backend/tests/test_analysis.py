@@ -714,7 +714,9 @@ async def test_activity_freezes_input_before_running(monkeypatch):
 
 
 def test_analysis_api_and_capabilities_reflect_explicit_configuration():
-    unconfigured = Settings(environment="test", analysis_target_id=None, analysis_resource_id=None)
+    unconfigured = Settings(
+        environment="test", auth_mode="local", analysis_target_id=None, analysis_resource_id=None
+    )
     with TestClient(create_app(unconfigured)) as client:
         response = client.post(f"/api/autoeval/v1/reports/{uuid.uuid4()}/analysis:retry")
         assert response.status_code == 503

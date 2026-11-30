@@ -57,7 +57,7 @@ def test_leaderboard_rejects_invalid_measured_values_instead_of_ranking_them():
 
 
 def test_leaderboard_api_validates_dataset_before_database():
-    with TestClient(create_app(Settings(environment="test"))) as client:
+    with TestClient(create_app(Settings(environment="test", auth_mode="local"))) as client:
         response = client.get(
             "/api/autoeval/v1/leaderboard",
             params={"dataset_key": "unknown", "metric_name": "accuracy"},

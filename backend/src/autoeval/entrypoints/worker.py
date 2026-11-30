@@ -26,6 +26,8 @@ from autoeval.evaluation.workflows import (
     UnifiedFixtureWorkflow,
 )
 from autoeval.infrastructure.config import get_settings
+from autoeval.infrastructure.db import create_database
+from autoeval.infrastructure.platform_config import load_config_overlay
 from autoeval.reporting.langfuse_integration import import_harbor_trace
 from autoeval.reporting.unified_activity import collect_unified_output
 
@@ -102,6 +104,12 @@ def role_options(settings):
 
 async def serve(role: str):
     settings = get_settings()
+    # 导入等活动经 get_settings() 读取的正是本进程的 settings 实例：
+    # 启动时叠加管理员保存的平台配置（Langfuse 服务/项目切换、预算开关等），
+    # 使后台导入与页面展示使用同一份持久化配置
+    engine, sessions = create_database(settings)
+    await load_config_overlay(sessions, settings)
+    await engine.dispose()
     client = await Client.connect(settings.temporal_address, namespace=settings.temporal_namespace)
     roles = role_options(settings)
     async with AsyncExitStack() as stack:

@@ -178,7 +178,31 @@ export function EvaluationRuns({ runId = "", initialTarget = "", allowSubmit = f
               <label className="search"><input aria-label="搜索任务" placeholder="搜索任务 ID 或模型" value={query} onChange={(event) => setQuery(event.target.value)} /></label>
             </div>
 
-            <TableWrap><table className="evaluation-run-table"><thead><tr><th>任务</th><th>模型</th><th>运行方式</th><th>资源</th><th>状态</th><th>报告</th><th>创建时间</th><th>操作</th></tr></thead><tbody>{filteredRuns.map((row) => <tr key={row.id}><td><a className="link strong" href={runLink(row.id)} title={row.id}>任务 {row.id.slice(0, 8)}</a></td><td>{row.remote_model || "—"}</td><td>{row.datasets?.join("、") || "历史测评"}</td><td>{resourceLabel(row.resource_kind)}</td><td><span className={`run-state-badge ${toneClass(taskStatus(row.state).tone)}`}>{taskStatus(row.state).label}</span></td><td>{row.report_id ? <a className="run-report-action" aria-label={`查看任务 ${row.id.slice(0, 8)} 的报告`} href={`#report/${row.report_id}`}>查看报告</a> : <span className="run-report-empty">未生成</span>}</td><td>{time(row.created_at)}</td><td><a className="link" href={runLink(row.id)}>查看</a>{" "}{row.follow_up_enabled && row.state === "cancelled" && <button className="link" type="button" onClick={() => setFollowUp({ runId: row.id })}>续跑测评</button>}</td></tr>)}</tbody></table>{!filteredRuns.length && <div className="empty">{listLoading ? "任务加载中…" : listError ? "任务查询失败" : "当前页没有符合条件的任务"}</div>}</TableWrap>
+            <TableWrap>
+              <table className="evaluation-run-table">
+                <thead><tr>
+                  <th>任务</th><th>模型</th><th>数据集</th>
+                  <th className="run-sample-count" title="提交时选定的计划样本总数">样本数</th>
+                  <th>资源</th><th className="run-state-column">状态</th><th className="run-report-column">报告</th>
+                  <th>创建时间</th><th>操作</th>
+                </tr></thead>
+                <tbody>{filteredRuns.map(row => <tr key={row.id}>
+                  <td><a className="link strong" href={runLink(row.id)} title={row.id}>任务 {row.id.slice(0, 8)}</a></td>
+                  <td>{row.remote_model || "—"}</td>
+                  <td>{row.datasets?.join("、") || "历史测评"}</td>
+                  <td className="run-sample-count">{row.sample_count ?? "—"}</td>
+                  <td>{resourceLabel(row.resource_kind)}</td>
+                  <td className="run-state-column"><span className={`run-state-badge ${toneClass(taskStatus(row.state).tone)}`}>{taskStatus(row.state).label}</span></td>
+                  <td className="run-report-column">{row.report_id
+                    ? <a className="run-report-action" aria-label={`查看任务 ${row.id.slice(0, 8)} 的报告`} href={`#report/${row.report_id}`}>查看报告</a>
+                    : <span className="run-report-empty">未生成</span>}</td>
+                  <td>{time(row.created_at)}</td>
+                  <td><a className="link" href={runLink(row.id)}>查看</a>{" "}
+                    {row.follow_up_enabled && row.state === "cancelled" && <button className="link" type="button" onClick={() => setFollowUp({ runId: row.id })}>续跑测评</button>}</td>
+                </tr>)}</tbody>
+              </table>
+              {!filteredRuns.length && <div className="empty">{listLoading ? "任务加载中…" : listError ? "任务查询失败" : "当前页没有符合条件的任务"}</div>}
+            </TableWrap>
             <ListPagination total={listLoading || listError ? undefined : statistics.total} label="任务" offset={offset} nextOffset={next} pageSize={pageSize} onOffsetChange={setOffset} onPageSizeChange={setPageSize} disabled={busy} />
           </section>
         </>

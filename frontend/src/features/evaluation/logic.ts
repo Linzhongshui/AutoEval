@@ -29,7 +29,7 @@ export const baseParams = (i = 0): Param => ({
 
 export const isTerminal = (state: string) => ["completed", "failed", "cancelled"].includes(state);
 
-export const resourceLabel = (kind?: string) =>
+export const resourceLabel = (kind?: string | null) =>
   kind === "aisbench_monitor" ? "远程 AISBench" : kind === "customer_ssh" ? "客户 SSH 服务器" : "本机 Docker";
 
 export const formatTime = (value?: string) =>

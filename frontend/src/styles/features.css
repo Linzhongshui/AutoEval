@@ -1996,10 +1996,10 @@ textarea { font: inherit; }
 .preflight-status.idle { color: #606982; background: #f0f1f6; }
 
 /* Separate task execution state from report navigation. */
-.evaluation-run-table th:nth-child(5), .evaluation-run-table td:nth-child(5),
-.evaluation-run-table th:nth-child(6), .evaluation-run-table td:nth-child(6) { text-align: center; white-space: nowrap; vertical-align: middle; }
-.evaluation-run-table td:nth-child(5) { min-width: 96px; }
-.evaluation-run-table td:nth-child(6) { min-width: 112px; }
+.evaluation-run-table :is(.run-sample-count, .run-state-column, .run-report-column) { text-align: center; white-space: nowrap; vertical-align: middle; }
+.evaluation-run-table .run-sample-count { font-variant-numeric: tabular-nums; }
+.evaluation-run-table .run-state-column { min-width: 96px; }
+.evaluation-run-table .run-report-column { min-width: 112px; }
 .run-state-badge { display: inline-flex; align-items: center; justify-content: center; min-width: 64px; padding: 4px 9px; border-radius: 5px; font-size: 12px; line-height: 20px; }
 .run-state-badge.passed { color: #13854d; background: #eaf8f0; }
 .run-state-badge.error { color: #b45309; background: #fff3e6; }

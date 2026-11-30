@@ -16,6 +16,7 @@ from autoeval.evaluation.resource_allocation import acquire as acquire
 from autoeval.evaluation.resource_allocation import demand_for as demand_for
 from autoeval.evaluation.resource_allocation import fits as fits
 from autoeval.evaluation.resource_allocation import release as release
+from autoeval.evaluation.sample_progress import planned_sample_count
 from autoeval.evaluation.submission import create_run as create_run
 from autoeval.evaluation.submission import submit_planned_run as submit_planned_run
 from autoeval.infrastructure.domain import RUN_TERMINAL
@@ -206,15 +207,7 @@ async def evaluation_run_detail(sessions, settings, run_id):
                     "dataset_concurrency": (snapshot.canonical_body.get("inputs") or {}).get(
                         "dataset_concurrency", 1
                     ),
-                    # Planned runs freeze per-dataset samples instead of a top-level list.
-                    "sample_count": len(snapshot.canonical_body.get("samples", []))
-                    if snapshot.canonical_body.get("samples") is not None
-                    else sum(
-                        len(task.get("samples") or [])
-                        for task in (snapshot.canonical_body.get("inputs") or {}).get(
-                            "tasks", []
-                        )
-                    ),
+                    "sample_count": planned_sample_count(snapshot.canonical_body),
                 }
                 if snapshot
                 else None,

@@ -10587,6 +10587,19 @@
             "type": "array",
             "title": "Datasets"
           },
+          "sample_count": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sample Count",
+            "description": "任务冻结清单中的计划样本总数"
+          },
           "follow_up_enabled": {
             "type": "boolean",
             "title": "Follow Up Enabled",
@@ -10601,7 +10614,8 @@
           "report_id",
           "remote_model",
           "resource_kind",
-          "datasets"
+          "datasets",
+          "sample_count"
         ],
         "title": "TaskListItem"
       },

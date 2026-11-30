@@ -1,3 +1,4 @@
+import { validityLabels } from "../../shared/status";
 import { ListPagination } from "../../shared/ui/ListPagination";
 import { useEffect, useState } from "react";
 import { ReportView, type Report } from "./ReportView";
@@ -7,13 +8,6 @@ const reviewLabels: Record<string, string> = {
   pending: "未录入",
   approved: "已录入有效历史",
   revoked: "已撤销",
-};
-
-const validityLabels: Record<string, string> = {
-  complete: "所选清单完整",
-  partial: "部分有效",
-  failed_summary: "执行失败摘要",
-  invalid: "评分无效",
 };
 
 export function RealReports({ reportId, open }: { reportId?: string; open: (id: string) => void }) {

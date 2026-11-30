@@ -1,6 +1,26 @@
 """Sample counts for terminal execution details and historical report projections."""
 
 
+def planned_sample_count(snapshot: dict) -> int | None:
+    """Count only the original frozen selection, across datasets but never across retries."""
+    inputs = snapshot.get("inputs") or {}
+    if snapshot.get("task_type") == "performance" or inputs.get("performance"):
+        return None
+    if isinstance(snapshot.get("samples"), list):
+        return len(snapshot["samples"])
+    tasks = inputs.get("tasks")
+    if isinstance(tasks, list):
+        groups = [task.get("samples") for task in tasks]
+    else:
+        expected = (snapshot.get("fixture_environment") or {}).get("expected_cases")
+        if not isinstance(expected, dict):
+            return None
+        groups = expected.values()
+    if any(not isinstance(samples, list) for samples in groups):
+        return None
+    return sum(len(samples) for samples in groups)
+
+
 def with_terminal_progress(summary, selected_count, observation=None):
     if selected_count <= 0 or (summary or {}).get("progress"):
         return summary

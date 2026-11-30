@@ -1,3 +1,4 @@
+import { validityLabels } from "../../shared/status";
 import { PerformanceReport, type NativePerformance } from "./PerformanceReport";
 import { type DatasetChartResult, ReportCharts } from "./ReportCharts";
 import { CopyIdentifier } from "../../shared/ui/CopyIdentifier";
@@ -61,13 +62,6 @@ export type Report = {
   reviewed_by: string | null;
   reviewed_at: string | null;
   review_note: string | null;
-};
-
-const validityLabels: Record<string, string> = {
-  complete: "所选清单完整",
-  partial: "部分有效",
-  failed_summary: "执行失败摘要",
-  invalid: "评分无效",
 };
 
 const analysisLabels: Record<string, string> = {

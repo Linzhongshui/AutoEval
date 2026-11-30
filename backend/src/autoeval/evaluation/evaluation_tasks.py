@@ -12,7 +12,7 @@ from autoeval.evaluation.models import EvaluationReport, ExecutionRound, Executi
 from autoeval.evaluation.orchestration import child_view
 from autoeval.evaluation.resume_preview import preview_scope
 from autoeval.evaluation.resume_submission import submit_follow_up
-from autoeval.evaluation.sample_progress import with_terminal_progress
+from autoeval.evaluation.sample_progress import planned_sample_count, with_terminal_progress
 from autoeval.evaluation.service import (
     evaluation_retry_cleanup,
     evaluation_run_detail,
@@ -81,6 +81,7 @@ class TaskListItem(BaseModel):
     remote_model: str | None
     resource_kind: str | None
     datasets: list[str]
+    sample_count: int | None = Field(ge=0, description="任务冻结清单中的计划样本总数")
     follow_up_enabled: bool = False
 
 
@@ -345,6 +346,7 @@ async def list_tasks(
                         "report_id": str(report_id) if report_id else None,
                         "remote_model": s.canonical_body.get("remote_model"),
                         "resource_kind": s.canonical_body.get("resource_kind"),
+                        "sample_count": planned_sample_count(s.canonical_body),
                         "follow_up_enabled": (
                             s.schema_version == "planned-run.v1"
                             and not s.canonical_body.get("inputs", {}).get("performance")

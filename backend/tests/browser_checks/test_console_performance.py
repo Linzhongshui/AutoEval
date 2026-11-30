@@ -167,7 +167,20 @@ def test_filter_and_view_performance_csv(browser_page):
         route.fulfill(json={"data": data, "next_offset": next_offset})
 
     page.route("**/api/autoeval/v1/**", mock)
+    catalog_requests = []
+
+    def track_catalog(request):
+        if urlsplit(request.url).path == "/api/autoeval/v1/reports":
+            catalog_requests.append(request.url)
+
+    page.on("request", track_catalog)
     page.goto(url + "/#reports")
+    expect(page.locator(".reports-table tbody tr")).to_have_count(8)
+    [initial_url] = catalog_requests
+    with page.expect_response(lambda response: response.url == initial_url):
+        page.get_by_role("button", name="刷新", exact=True).click()
+    expect(page.locator(".reports-table tbody tr")).to_have_count(8)
+    assert catalog_requests == [initial_url, initial_url]
     page.get_by_label("任务类型").select_option("performance")
     page.get_by_label("模型").select_option("Fixture")
     page.get_by_label("分析状态").select_option("not_requested")
@@ -176,6 +189,12 @@ def test_filter_and_view_performance_csv(browser_page):
     assert all(request["offset"] == ["0"] for request in filters)
     page.get_by_role("button", name="下一页").click()
     expect(page.get_by_text("共 6 条 · 第 2 / 2 页")).to_be_visible()
+    more = page.get_by_role("button", name="更多", exact=True)
+    more.click()
+    expect(page.get_by_role("menu")).to_contain_text("性能报告不参与有效历史评审")
+    expect(page.get_by_role("menuitem")).to_be_disabled()
+    more.click()
+    expect(page.get_by_role("menu")).to_have_count(0)
     page.get_by_role("button", name="查看报告").click()
     expect(page.get_by_role("heading", name="AgentX 轨迹回放性能报告")).to_be_visible()
     expect(page.get_by_text("可比范围 · smoke", exact=False)).to_be_visible()

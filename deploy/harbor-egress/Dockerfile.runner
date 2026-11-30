@@ -1,0 +1,4 @@
+ARG RUNNER_IMAGE=autoeval/deepswe:offline-e968d1b-issue38-v1
+FROM ${RUNNER_IMAGE}
+COPY patch_harbor.py diagnostics.py release.json /opt/autoeval/harbor-egress/
+RUN /opt/venvs/harbor/bin/python /opt/autoeval/harbor-egress/patch_harbor.py

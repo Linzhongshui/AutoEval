@@ -34,16 +34,7 @@ export type Profile = {
   data?: Record<string, Record<string, Param>>;
 };
 
-export type Run = {
-  follow_up_enabled?: boolean;
-  report_id?: string | null;
-  id: string;
-  state: string;
-  remote_model?: string;
-  resource_kind?: string;
-  created_at: string;
-  datasets?: string[];
-};
+export type Run = components["schemas"]["TaskListItem"];
 
 export type RunSnapshot = {
   sha256: string;
@@ -52,7 +43,7 @@ export type RunSnapshot = {
   target_id: string;
   remote_model: string;
   resource_kind: string;
-  sample_count: number;
+  sample_count: number | null;
   dataset_concurrency?: number;
   dataset_configurations?: {
     config?: { subcommand?: string; params?: Record<string, unknown> };
@@ -77,7 +68,7 @@ export type DatasetResult = {
   actual_duration_sec?: number | null;
 };
 
-export type RunDetail = Omit<Run, "datasets"> & {
+export type RunDetail = Pick<Run, "id" | "state" | "created_at"> & {
   follow_up_enabled?: boolean;
   current_round?: number;
   datasets?: DatasetResult[];

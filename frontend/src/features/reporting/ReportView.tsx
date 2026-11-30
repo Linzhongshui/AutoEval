@@ -1,3 +1,6 @@
+import { ReportHint } from "./ReportHint";
+import { validityLabels } from "../../shared/status";
+import { ArrowRight } from "lucide-react";
 import { PerformanceReport, type NativePerformance } from "./PerformanceReport";
 import { type DatasetChartResult, ReportCharts } from "./ReportCharts";
 import { CopyIdentifier } from "../../shared/ui/CopyIdentifier";
@@ -48,7 +51,7 @@ export type Report = {
   validity: string;
   evidence_status: string;
   created_at: string;
-  summary: Summary;
+  summary: Summary & { dataset_results?: { dataset_key: string; summary: Summary & { validity?: string } }[] };
   sha256: string;
   snapshot_sha256: string;
   run_mode: string;
@@ -63,13 +66,6 @@ export type Report = {
   review_note: string | null;
 };
 
-const validityLabels: Record<string, string> = {
-  complete: "所选清单完整",
-  partial: "部分有效",
-  failed_summary: "执行失败摘要",
-  invalid: "评分无效",
-};
-
 const analysisLabels: Record<string, string> = {
   not_enabled: "未启用",
   not_queued: "待排队",
@@ -81,11 +77,11 @@ const analysisLabels: Record<string, string> = {
 };
 
 function accuracyText(value: number | null) {
-  return value === null ? "—" : `${value}%`;
+  return value == null ? "—" : `${value}%`;
 }
 
 function baselineValue(value: number | null, unit: string | null) {
-  if (value === null) return "—";
+  if (value == null) return "—";
   return `${value}${unit === "percent" ? "%" : unit ? ` ${unit}` : ""}`;
 }
 
@@ -97,18 +93,20 @@ function evidenceText(value: unknown) {
 export function ReportView({ id, go }: { id: string; go: (path: string) => void }) {
   const [reload, setReload] = useState(0);
   const [report, setReport] = useState<Report | null>(null);
-  const [datasetOpen, setDatasetOpen] = useState(false);
+  const [datasetKey, setDatasetKey] = useState<string | null>(null);
   const [view, setView] = useState("总览");
   const [tab, setTab] = useState("结果分析");
   const [message, setMessage] = useState("");
   const [evidence, setEvidence] = useState<unknown>(null);
   const [evidenceRequested, setEvidenceRequested] = useState(false);
   const [evidenceOpen, setEvidenceOpen] = useState(false);
+  const [identifiersOpen, setIdentifiersOpen] = useState(false);
+  const [reviewError, setReviewError] = useState("");
   const [reviewing, setReviewing] = useState(false);
 
   useEffect(() => {
     const controller = new AbortController();
-    setDatasetOpen(false);
+    setDatasetKey(null);
     setView("总览");
     setReport(null);
     setMessage("");
@@ -171,7 +169,7 @@ export function ReportView({ id, go }: { id: string; go: (path: string) => void 
 
   const review = async () => {
     setReviewing(true);
-    setMessage("");
+    setReviewError("");
     try {
       const result = await apiPost<{ review_status: string }>(
         `/reports/${report.id}/review`,
@@ -181,76 +179,67 @@ export function ReportView({ id, go }: { id: string; go: (path: string) => void 
         current ? { ...current, review_status: result.review_status } : current,
       );
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : "审核状态更新失败");
+      setReviewError(error instanceof Error ? error.message : "审核状态更新失败");
     } finally {
       setReviewing(false);
     }
   };
-  const summary = { ...report.summary, accuracy: report.evidence_status === "verified" ? report.summary.accuracy : null };
-  const scopes = report.dataset_results?.length
-    ? report.dataset_results.map(dataset => dataset.summary.subset_scope)
-    : [summary.subset_scope];
-  const scopeLabel = scopes.every(scope => scope === "full") ? "全量"
-    : scopes.every(scope => scope === "lite") ? "Lite"
-    : scopes.every(scope => scope === "full" || scope === "lite") ? "全量与 Lite"
-    : "未知";
+  const indexedDatasets = report.summary.dataset_results;
+  const datasets: DatasetChartResult[] = report.dataset_results ?? indexedDatasets?.map(entry => ({
+    ...entry, validity: entry.summary.validity ?? "unknown", evidence_status: "unavailable",
+    baseline_comparison: report.baseline_comparison,
+  })) ?? [{ ...report, dataset_key: report.dataset_key || "GPQA" }];
+  const selected = datasets.find(dataset => dataset.dataset_key === datasetKey);
+  const result = selected ?? report;
+  const verified = report.evidence_status === "verified" && result.evidence_status === "verified";
+  const summary = result.summary;
+  const scopeLabel = summary.subset_scope === "full" ? "全量" : summary.subset_scope === "lite" ? "Lite" : "未知";
 
-  const baseline = report.baseline_comparison;
-  const comparability = report.dataset_results ? "各数据集分别对照标准库参考成绩，不计算综合分" : report.evidence_status !== "verified" ? "原始证据不可用，无法确认可比性" : baseline.status === "matched" ? "比较条件一致" : baseline.status === "missing" ? "未配置匹配基准" : "清单、工具版本或执行参数不一致";
+  const baseline = result.baseline_comparison;
+  const comparability = !verified ? "原始证据不可用，无法确认可比性" : baseline.status === "matched" ? "比较条件一致" : baseline.status === "missing" ? "未配置匹配基准" : "清单、工具版本或执行参数不一致";
   const coverage =
-    report.validity === "complete"
+    result.validity === "complete"
       ? "complete"
-      : report.validity === "partial"
+      : result.validity === "partial"
         ? "partial"
         : "error";
-  const stats: Array<[string, number | string]> = [
-    ["数据集", 1],
-    ["完整完成（历史）", report.validity === "complete" ? 1 : 0],
-    ["部分完成（历史）", report.validity === "partial" ? 1 : 0],
-    ["执行失败（历史）", report.validity === "failed_summary" ? 1 : 0],
-    ["总耗时", "暂无记录"],
-    ["证据状态", report.evidence_status === "verified" ? "已校验" : "不可用"],
-  ];
   const difference =
-    baseline.status === "matched" && baseline.difference !== null
+    verified && baseline.status === "matched" && baseline.difference != null
       ? `${baseline.difference > 0 ? "+" : ""}${baseline.difference}${baseline.baseline_unit === "percent" ? "pp" : baseline.baseline_unit ? ` ${baseline.baseline_unit}` : ""}`
       : "—";
 
   return (
-    <div className="stack report-workspace" data-testid="real-report-detail">
-      {report.evidence_status !== "verified" && <p role="alert" className="notice" data-testid="report-evidence-health">原始报告证据缺失、不可用或未通过校验，当前仅保留历史索引；不展示有效成绩、不参与榜单。历史归档状态不代表当前证据完整。</p>}
-      <div className="report-navigation-bar">
-        <nav aria-label="报告返回导航" className="report-return-links">
-          <button className="link" onClick={() => go("reports")}>
-            返回报告列表
-          </button>
-          {datasetOpen && <button className="link" onClick={() => setDatasetOpen(false)}>返回报告总览</button>}
-        </nav>
-        <div className="inline">
-          <a className="primary button" href={`#run/${report.run_id}`}>查看任务</a>
-          <button
-            onClick={review}
-            disabled={reviewing || report.evidence_status !== "verified" || report.validity !== "complete"}
-          >
+    <div className="stack report-workspace precision-report" data-testid="real-report-detail">
+      <header className="precision-header">
+        <div className="precision-title">
+          <h1>测评报告</h1>
+          <button className="report-id" aria-label={`报告标识与校验值 · ${report.id.slice(0, 8)}`}
+            onClick={() => setIdentifiersOpen(true)}>{report.id.slice(0, 8)}</button>
+          <span className={`report-validity-badge ${report.validity === "complete" ? "complete" : report.validity === "partial" ? "partial" : "error"}`}>{validityLabels[report.validity] || "待确认"}</span>
+          {report.execution_origin === "simulation" && <span className="badge orange">模拟报告 · 不参与榜单</span>}
+        </div>
+        <div className="precision-actions">
+          <span className="muted">有效历史 · {report.review_status === "approved" ? "已录入" : report.review_status === "revoked" ? "已撤销" : "未录入"}</span>
+          <button onClick={review} disabled={reviewing || report.evidence_status !== "verified" || report.validity !== "complete"}>
             {report.review_status === "approved" ? "撤销有效历史" : "录入为有效历史"}
           </button>
+          <a className="primary button" href={`#run/${report.run_id}`}>查看任务</a>
         </div>
-      </div>
-
-      {!datasetOpen && <section className="card restored-detail">
-        <div className="spread">
-          <h2>
-            报告总览 <span className="badge" title={report.id}>{report.id.slice(0, 8)}</span>
-          </h2>
-          <span className={`coverage ${coverage}`}>
-            {validityLabels[report.validity] || "待确认"}
-          </span>
-        </div>
+      </header>
+      <ManagementDrawer title="报告标识与校验值" hideTrigger open={identifiersOpen} onOpenChange={setIdentifiersOpen}>
+        <dl className="report-identifiers">{[["报告 ID", report.id], ["报告 SHA-256", report.sha256], ["快照 SHA-256", report.snapshot_sha256]].map(([label, value]) =>
+          <div key={label}><dt>{label}</dt><dd><code>{value}</code> <CopyIdentifier value={value} label={`复制${label}`} /></dd></div>)}</dl>
+      </ManagementDrawer>
+      {reviewError && <p role="alert" className="notice">{reviewError}</p>}
+      {report.evidence_status !== "verified" && <p role="alert" className="notice" data-testid="report-evidence-health">报告证据不可用，成绩暂不可核验。</p>}
+      {selected && <button className="link back" onClick={() => setDatasetKey(null)}>返回数据集结果</button>}
+      {!selected && <section className="card restored-detail">
         <div className="tabs report-view-tabs" role="tablist" aria-label="报告视图">
           {["总览", "数据集结果", "智能分析", "Badcase 分析"].map((name) => (
             <button
               key={name}
               role="tab"
+              aria-label={name}
               aria-selected={view === name}
               className={view === name ? "active" : ""}
               onClick={() => setView(name)}
@@ -265,68 +254,36 @@ export function ReportView({ id, go }: { id: string; go: (path: string) => void 
           ))}
         </div>
         {view === "总览" && <>
-        <div className="execution-meta">
-          <span>模型 <b>{report.remote_model}</b></span>
-          <span>生成时间 <b>{new Date(report.created_at).toLocaleString("zh-CN")}</b></span>
-          <span>运行方式 <b>{report.dataset_concurrency == null ? "待确认" : report.dataset_concurrency > 1 ? "并行" : "串行"} · 探索</b></span>
-          <span>范围 <b>{scopeLabel}</b></span>
-          <span>发布门禁 <b>不适用</b></span><span>分析状态 <b>{analysisLabels[report.analysis_status] || "待确认"}</b></span>
-          <span>
-            有效历史{" "}
-            <b>
-              {report.review_status === "approved"
-                ? "已录入"
-                : report.review_status === "revoked"
-                  ? "已撤销"
-                  : "未录入"}
-            </b>
-          </span>
-        </div>
-        <div className="report-summary-stats table-wrap">
-          {stats.map(([label, value]) => (
-            <div key={label}>
-              <span>{label}</span>
-              <strong>{value}</strong>
-            </div>
-          ))}
-        </div>
-        {report.validity === "partial" && (
-          <div className="notice">
-            准确率仅覆盖成功样本；缺测与失败样本不按零分补入，不能替代完整清单成绩。
+          <div className="execution-meta report-meta">
+            <span>模型 <b>{report.remote_model}</b></span>
+            <span>生成时间 <b>{new Date(report.created_at).toLocaleString("zh-CN")}</b></span>
+            <span>运行方式 <b>{report.dataset_concurrency == null ? "待确认" : report.dataset_concurrency > 1 ? "并行" : "串行"} · 探索</b></span>
           </div>
-        )}
-        <div className="notice">
-          当前清单 {summary.expected_samples} 个样本{summary.dataset_samples != null ? ` / 数据集 ${summary.dataset_samples} 个样本` : ""}。
-          {scopeLabel === "Lite" && "本报告不代表全量成绩。"}
-          {scopeLabel === "全量与 Lite" && "Lite 数据集的结果仅覆盖所选清单。"}
-          执行完成不代表报告有效，成绩须结合证据完整性判断。
-        </div>
-        <div className="report-quick-links">
-          <a className="report-quick-link" href={`#run/${report.run_id}`}>
-            查看来源任务与 Case 历史
-          </a>
-          <ManagementDrawer title="报告标识与校验值">
-            <div className="table-wrap">
-              <table>
-                <tbody>
-                  <tr><th>报告 ID</th><td>{report.id} <CopyIdentifier value={report.id} /></td></tr>
-                  <tr><th>报告 sha256</th><td>{report.sha256}</td></tr>
-                  <tr><th>快照 sha256</th><td>{report.snapshot_sha256}</td></tr>
-                </tbody>
-              </table>
-            </div>
-          </ManagementDrawer>
-        </div>
-        <ReportCharts report={report} />
-        {report.execution_origin === "simulation" && <p className="notice">人工测试产物流程验证报告；不代表真实模型成绩，不参与榜单或正式发布门禁。</p>}
+          <ReportCharts report={report} datasets={datasets} />
         </>}
-        {view === "数据集结果" && <section className="report-datasets-tab"><div className="report-tab-heading"><p className="muted">按数据集查看覆盖范围、核心指标和基准差异，点击查看结果进入样本明细。</p></div>
-        <div className="table-wrap"><table><thead><tr><th>数据集</th><th>覆盖</th><th>准确率</th><th>基线</th><th>百分点差值</th></tr></thead><tbody>{(report.dataset_results ?? [{dataset_key: report.dataset_key || "GPQA", summary, validity: report.validity, evidence_status: report.evidence_status, baseline_comparison: baseline}]).map(d => <tr key={d.dataset_key}><td>{d.dataset_key}</td><td>{d.summary.successful_samples}/{d.summary.expected_samples} · {validityLabels[d.validity] ?? d.validity}</td><td>{accuracyText(d.evidence_status === "verified" ? d.summary.accuracy : null)}</td><td>{baselineValue(d.baseline_comparison.baseline_value, d.baseline_comparison.baseline_unit)}</td><td>{d.evidence_status === "verified" && d.baseline_comparison.difference != null ? d.baseline_comparison.difference.toFixed(2) : "不可直接比较"}</td></tr>)}</tbody></table></div>
+        {view === "数据集结果" && <section className="report-datasets-tab">
+          <div className="table-wrap">
+            <table>
+              <thead><tr><th>数据集</th><th>覆盖</th><th>准确率</th><th>基线 <ReportHint label="基线">按数据集和测评条件匹配基线；只有口径可比且证据可核验时才显示差值。</ReportHint></th><th>百分点差值</th><th>操作</th></tr></thead>
+              <tbody>{datasets.map(dataset => {
+                const hasEvidence = report.evidence_status === "verified" && dataset.evidence_status === "verified";
+                const comparison = dataset.baseline_comparison;
+                return <tr key={dataset.dataset_key}>
+                  <td>{dataset.dataset_key}</td>
+                  <td>{dataset.summary.successful_samples ?? "—"}/{dataset.summary.expected_samples ?? "—"} · {validityLabels[dataset.validity] ?? dataset.validity}</td>
+                  <td>{accuracyText(hasEvidence ? dataset.summary.accuracy : null)}</td>
+                  <td>{baselineValue(comparison.baseline_value, comparison.baseline_unit)}</td>
+                  <td>{hasEvidence && comparison.difference != null ? comparison.difference.toFixed(2) : "不可直接比较"}</td>
+                  <td><button className="link" onClick={() => {
+                    setTab("结果分析");
+                    setDatasetKey(dataset.dataset_key);
+                  }}>查看详情 <ArrowRight size={14} aria-hidden="true" /></button></td>
+                </tr>;
+              })}</tbody>
+            </table>
+          </div>
         </section>}
-        {report.dataset_results && <ManagementDrawer title="各数据集 Case 与恢复证据"><CaseHistory initialRun={report.run_id} datasets={report.dataset_results.map(d => d.dataset_key)} /></ManagementDrawer>}
-        {!report.dataset_results && <button onClick={() => setDatasetOpen(true)}>查看数据集结果与样本</button>}
         {view === "智能分析" && <section className="report-analysis-view">
-          <p className="muted">{report.evidence_status !== "verified" ? "原始证据不可用，当前无法确认有效成绩或生成可信比较结论。" : `本次为所选 ${scopeLabel} 清单的探索结果，不适用正式发布门禁。`}</p>
           <AnalysisPanel reportId={report.id} status={report.analysis_status} executionOrigin={report.execution_origin} onStatus={(state) => setReport((current) => current ? { ...current, analysis_status: state } : current)} />
         </section>}
         {view === "Badcase 分析" && <section className="report-badcase-view">
@@ -334,15 +291,15 @@ export function ReportView({ id, go }: { id: string; go: (path: string) => void 
         </section>}
       </section>}
 
-      {datasetOpen && <section className="card stack report-dataset-result restored-detail">
+      {selected && <section className="card stack report-dataset-result restored-detail">
         <div className="spread">
           <div>
-            <h2>{report.dataset_key || "GPQA"}</h2>
+            <h2>{selected.dataset_key}</h2>
             <p className="muted">
-              科学问答 · {scopeLabel} · 有效样本 {summary.successful_samples} / {summary.expected_samples}
+              范围 {scopeLabel} · 有效样本 {summary.successful_samples ?? "—"} / {summary.expected_samples ?? "—"}
             </p>
           </div>
-          <span className={`coverage ${coverage}`}>{validityLabels[report.validity]}</span>
+          <span className={`coverage ${coverage}`}>{validityLabels[selected.validity] ?? selected.validity}</span>
         </div>
         <div className="tabs">
           {["结果分析", "样本明细", "报告证据"].map((name) => (
@@ -360,35 +317,24 @@ export function ReportView({ id, go }: { id: string; go: (path: string) => void 
           <>
             <div className="report-quality-metrics">
               <div>
-                <span>准确率{report.validity === "partial" ? "（仅成功样本）" : ""}</span>
-                <strong>{accuracyText(summary.accuracy)}</strong>
+                <span>准确率{selected.validity === "partial" && verified && summary.accuracy != null ? "（仅成功样本）" : ""}</span>
+                <strong>{accuracyText(verified ? summary.accuracy : null)}</strong>
               </div>
               <div>
                 <span>成功 / 预期</span>
                 <strong>
-                  {summary.successful_samples}<small> / {summary.expected_samples}</small>
+                  {summary.successful_samples ?? "—"}<small> / {summary.expected_samples ?? "—"}</small>
                 </strong>
               </div>
               <div>
                 <span>评分状态</span>
-                <strong>{report.evidence_status !== "verified" ? "待核验" : summary.scoring_status === "succeeded" ? "评分完成" : summary.scoring_status === "failed" ? "评分失败" : "暂无评分"}</strong>
+                <strong>{!verified ? "待核验" : summary.scoring_status === "succeeded" ? "评分完成" : summary.scoring_status === "failed" ? "评分失败" : "暂无评分"}</strong>
               </div>
             </div>
 
             <div data-testid="baseline-comparison">
-              <h3>基准对比</h3><p className="muted">可比性：{comparability}。基准版本：{baseline.baseline_key ? `${baseline.baseline_key} / ${baseline.baseline_version || "未指定版本"}` : "暂无匹配基准"}。</p>
-              {baseline.status === "missing" && (
-                <p>基准对比：暂无基准；不以零值替代，不计算差值。</p>
-              )}
-              {baseline.status === "incomparable" && (
-                <p>基准对比：测试条件不一致，不可直接比较；不计算差值。</p>
-              )}
-              {baseline.status === "matched" && (
-                <p>
-                  基准对比：{baseline.baseline_key} {baseline.baseline_version}；基准 {baselineValue(baseline.baseline_value, baseline.baseline_unit)}，实测 {baselineValue(baseline.measured_value, baseline.baseline_unit)}，差值 {difference}。
-                </p>
-              )}
-              <div className="table-wrap">
+              <h3>基准对比 <ReportHint label="基准对比">比较数据集、样本清单、工具版本和参数；差值采用基准指标的单位。</ReportHint></h3>
+              {verified && baseline.status === "matched" ? <div className="table-wrap">
                 <table>
                   <thead>
                     <tr><th>指标</th><th>实测值</th><th>基准值</th><th>差异</th><th>比较条件</th></tr>
@@ -397,32 +343,23 @@ export function ReportView({ id, go }: { id: string; go: (path: string) => void 
                     <tr>
                       <td>准确率<small>所选样本清单</small></td>
                       <td>{accuracyText(summary.accuracy)}</td>
-                      <td>{report.evidence_status === "verified" ? baselineValue(baseline.baseline_value, baseline.baseline_unit) : "—"}</td>
-                      <td>{report.evidence_status === "verified" ? difference : "—"}</td>
-                      <td>
-                        {baseline.status === "matched"
-                          ? `${baseline.baseline_key} ${baseline.baseline_version} · ${baseline.baseline_direction}`
-                          : baseline.status === "missing"
-                            ? "无匹配基准"
-                            : "测试条件不一致，不可直接比较"}
-                      </td>
+                      <td>{baselineValue(baseline.baseline_value, baseline.baseline_unit)}</td>
+                      <td>{difference}</td>
+                      <td>{[baseline.baseline_key, baseline.baseline_version, baseline.baseline_direction].filter(Boolean).join(" · ") || "—"}</td>
                     </tr>
                   </tbody>
                 </table>
-              </div>
+              </div> : <p className="muted">{comparability}</p>}
             </div>
 
             <p className="muted report-local-analysis">
-              智能分析已独立为报告级页签。
-              <button className="link" onClick={() => { setDatasetOpen(false); setView("智能分析"); }}>前往智能分析</button>
+              <button className="link" onClick={() => { setDatasetKey(null); setView("智能分析"); }}>前往智能分析</button>
             </p>
           </>
-        ) : tab === "样本明细" ? <CaseHistory datasets={report.dataset_results?.map(d => d.dataset_key) ?? []} initialRun={report.run_id} /> : (
+        ) : tab === "样本明细" ? <CaseHistory initialRun={report.run_id}
+          fixedDataset={report.dataset_results || indexedDatasets ? selected.dataset_key : undefined} /> : (
           <section>
-            <div className="notice">
-              证据仅在点击后读取，并由后端校验完整性；以下按原始文本或 JSON 展示。执行 succeeded 不代表逐 case 判分通过。
-            </div>
-            <p>
+            <p className="report-evidence-action">
               <button
                 onClick={() => {
                   setEvidenceOpen(true);
@@ -431,6 +368,7 @@ export function ReportView({ id, go }: { id: string; go: (path: string) => void 
               >
                 读取并校验报告证据
               </button>
+              <ReportHint label="报告证据">按需读取完整报告归档，后端校验通过后展示原始内容。</ReportHint>
             </p>
             <p role="status">{message}</p>
           </section>
@@ -451,7 +389,6 @@ export function ReportView({ id, go }: { id: string; go: (path: string) => void 
                 <h2>报告证据 · {report.id.slice(0, 8)}</h2>
                 <button autoFocus onClick={() => setEvidenceOpen(false)}>关闭</button>
               </div>
-              <p>报告证据已通过后端校验后原样返回，不生成额外判分或分析结论。</p>
               {evidence !== null ? (
                 <pre className="snapshot" data-testid="real-report-evidence">
                   {evidenceText(evidence)}

@@ -1,5 +1,7 @@
+import { validityLabels } from "../../shared/status";
 import { ListPagination } from "../../shared/ui/ListPagination";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { Ellipsis, RefreshCw, Search } from "lucide-react";
 import { ReportView, type Report } from "./ReportView";
 import { apiGetPage, apiPost } from "../../shared/api";
 
@@ -9,12 +11,92 @@ const reviewLabels: Record<string, string> = {
   revoked: "已撤销",
 };
 
-const validityLabels: Record<string, string> = {
-  complete: "所选清单完整",
-  partial: "部分有效",
-  failed_summary: "执行失败摘要",
-  invalid: "评分无效",
-};
+function analysisLabel(value: string) {
+  return ({
+    completed: "分析成功", succeeded: "分析成功", failed: "分析失败", pending: "待分析",
+    queued: "排队中", running: "分析中", not_enabled: "未启用", not_queued: "待排队",
+    unresolved: "待查证", not_requested: "未分析",
+  }[value] || "暂无分析");
+}
+
+function reviewUnavailable(row: Report) {
+  if (row.task_type === "performance") return "性能报告不参与有效历史评审。";
+  if (row.evidence_status !== "verified") return "原始证据不可用。";
+  if (row.validity !== "complete") return "仅完整报告可参与有效历史评审。";
+  return "";
+}
+
+function CatalogRow({ row, busy, open, review }: {
+  row: Report;
+  busy: boolean;
+  open: (id: string) => void;
+  review: (row: Report) => void;
+}) {
+  const { summary } = row;
+  const performance = row.task_type === "performance";
+  const accuracy = row.evidence_status === "verified" ? summary.accuracy : null;
+  const scoredSubset = summary.metric_scope === "successful_samples_only" ||
+    (!summary.metric_scope && row.validity === "partial" &&
+      summary.successful_samples > 0 && summary.successful_samples < summary.expected_samples);
+  const dataset = row.dataset_key || (performance ? "" : "GPQA");
+  const scope = summary.subset_scope === "lite" ? "Lite" : summary.subset_scope;
+  const datasetLabel = [dataset, scope].filter(Boolean).join(" · ");
+  const validity = performance
+    ? (row.validity === "complete" ? "性能结果完整" : "性能结果不完整")
+    : validityLabels[row.validity] || "状态待确认";
+  const reason = busy ? "正在更新审核状态。" : reviewUnavailable(row);
+  const menuId = `report-actions-${row.id}`;
+  const item = useRef<HTMLButtonElement>(null);
+
+  return (
+    <tr>
+      <td><span title={row.id}>{row.id.slice(0, 8)}</span><small title={row.run_id}>任务：{row.run_id.slice(0, 8)}</small></td>
+      <td className="report-model"><span title={row.remote_model}>{row.remote_model}</span><small title={datasetLabel}>{datasetLabel}</small></td>
+      <td className="report-coverage">{performance ? "性能测评" : <>
+        <span>成功 <span className="report-metric">{summary.successful_samples}/{summary.expected_samples}</span></span>
+        <small>执行 {summary.executed_attempts} 次 · 失败 {summary.failed_samples} · 缺测 {summary.missing_samples}</small>
+      </>}</td>
+      <td className="report-accuracy">{accuracy == null ? "—" : <span className="report-metric">{accuracy}%</span>}
+        {accuracy != null && !performance && scoredSubset && <small>仅成功样本</small>}
+      </td>
+      <td>
+        <span className={`report-validity-badge ${row.validity === "complete" ? "complete" : row.validity === "partial" ? "partial" : "error"}`}>{validity}</span>
+        <small className="report-analysis-status">分析 · {analysisLabel(row.analysis_status)}</small>
+        {row.evidence_status !== "verified" && <small>原始证据暂不可用，成绩不参与比较。</small>}
+      </td>
+      <td>
+        <span className={`badge ${row.review_status === "approved" ? "green" : row.review_status === "revoked" ? "orange" : "neutral"}`}>
+          {reviewLabels[row.review_status] || row.review_status}
+        </span>
+        {row.reviewed_at && <small>{new Date(row.reviewed_at).toLocaleString("zh-CN")}</small>}
+      </td>
+      <td><time dateTime={row.created_at}>{new Date(row.created_at).toLocaleString("zh-CN")}</time></td>
+      <td>
+        <div className="report-actions">
+          <button className="run-report-action" onClick={() => open(row.id)}>查看报告</button>
+          <button className="report-more" aria-label="更多" title="更多" aria-haspopup="menu" popoverTarget={menuId}><Ellipsis size={17} /></button>
+          <div id={menuId} className="report-review-menu" popover="auto" role="menu" aria-label="有效历史操作"
+            onToggle={event => { if (event.newState === "open") item.current?.focus(); }}
+            onBlur={event => {
+              const next = event.relatedTarget;
+              if (next instanceof HTMLButtonElement && next.popoverTargetElement === event.currentTarget) return;
+              if (!event.currentTarget.contains(next)) event.currentTarget.hidePopover();
+            }}>
+            <button ref={item} role="menuitem" aria-disabled={!!reason} aria-describedby={reason ? `${menuId}-reason` : undefined}
+              onClick={event => {
+                if (reason) return;
+                event.currentTarget.closest<HTMLElement>("[popover]")?.hidePopover();
+                review(row);
+              }}>
+              {row.review_status === "approved" ? "撤销有效历史" : "录入为有效历史"}
+            </button>
+            {reason && <small id={`${menuId}-reason`}>{reason}</small>}
+          </div>
+        </div>
+      </td>
+    </tr>
+  );
+}
 
 export function RealReports({ reportId, open }: { reportId?: string; open: (id: string) => void }) {
   const [query, setQuery] = useState("");
@@ -29,6 +111,7 @@ export function RealReports({ reportId, open }: { reportId?: string; open: (id: 
   const [refresh, setRefresh] = useState(0);
   const [reviewing, setReviewing] = useState("");
 
+  const loadedQuery = useRef("");
   const [total, setTotal] = useState<number>();
   const [nextOffset, setNextOffset] = useState<number | null>(null);
   const [filters, setFilters] = useState<{ models: string[]; analysis_statuses: string[] }>({models: [], analysis_statuses: []});
@@ -36,34 +119,40 @@ export function RealReports({ reportId, open }: { reportId?: string; open: (id: 
   useEffect(() => {
     if (reportId) return;
     const controller = new AbortController();
-    setRows([]);
     setMessage("");
     setLoading(true);
-    setTotal(undefined);
-    setNextOffset(null);
     const params = new URLSearchParams({summary_only: "true", limit: String(pageSize), offset: String(offset)});
     if (taskType) params.set("task_type", taskType);
     if (model) params.set("model", model);
     if (analysis) params.set("analysis_status", analysis);
     if (query) params.set("query", query);
-    apiGetPage<Report[]>(`/reports?${params}`, controller.signal)
-      .then(page => {
+    const path = `/reports?${params}`;
+    if (loadedQuery.current !== path) {
+      setRows([]);
+      setTotal(undefined);
+      setNextOffset(null);
+    }
+    // StrictMode may clean up this effect in the same turn, before a read is needed.
+    queueMicrotask(async () => {
+      if (controller.signal.aborted) return;
+      try {
+        const page = await apiGetPage<Report[]>(path, controller.signal);
         if (controller.signal.aborted) return;
         if (page.total != null && offset > 0 && offset >= page.total) {
           setOffset(Math.max(0, Math.ceil(page.total / pageSize) - 1) * pageSize);
           return;
         }
+        loadedQuery.current = path;
         setRows(page.data);
         setTotal(page.total ?? undefined);
         setNextOffset(page.next_offset);
         if (page.filters) setFilters(page.filters);
-      })
-      .catch(() => {
+      } catch {
         if (!controller.signal.aborted) setMessage("报告目录加载失败。");
-      })
-      .finally(() => {
+      } finally {
         if (!controller.signal.aborted) setLoading(false);
-      });
+      }
+    });
     return () => controller.abort();
   }, [refresh, reportId, taskType, model, analysis, query, offset, pageSize]);
 
@@ -94,81 +183,46 @@ export function RealReports({ reportId, open }: { reportId?: string; open: (id: 
       setReviewing("");
     }
   };
-  const analysisLabel = (value: string) => ({ completed: "分析成功", succeeded: "分析成功", failed: "分析失败", pending: "待分析", queued: "排队中", running: "分析中", not_enabled: "未启用", not_queued: "待排队", unresolved: "待查证", not_requested: "未分析" }[value] || "暂无分析");
   return (
-    <div className="stack" data-testid="real-report-catalog">
-      <section className="card report-filters filters" aria-label="报告筛选">
-        <label className="select-field"><span>任务类型</span><select value={taskType} onChange={event => { setOffset(0); setTaskType(event.target.value); }}><option value="">全部</option><option value="accuracy">精度</option><option value="performance">性能</option><option value="other">其他</option></select></label>
-        <label className="select-field"><span>模型</span><select value={model} onChange={(e) => { setOffset(0); setModel(e.target.value); }}><option value="">全部模型</option>{[...new Set([...filters.models, ...(model ? [model] : [])])].map((value) => <option key={value}>{value}</option>)}</select></label>
-        <label className="select-field"><span>分析状态</span><select value={analysis} onChange={(e) => { setOffset(0); setAnalysis(e.target.value); }}><option value="">全部分析状态</option>{[...new Set([...filters.analysis_statuses, ...(analysis ? [analysis] : [])])].map((value) => <option key={value} value={value}>{analysisLabel(value)}</option>)}</select></label>
-        <input aria-label="搜索报告或任务" placeholder="搜索报告或任务" value={query} onChange={(e) => { setOffset(0); setQuery(e.target.value); }} />
-        <button onClick={() => setRefresh((value) => value + 1)}>刷新</button>
-      </section>
+    <div className="stack report-catalog" data-testid="real-report-catalog">
       <section className="card table-card">
-        <div className="report-list-heading"><h2>全部报告 <span className="badge">{total ?? "…"}</span></h2><span className="muted">每次测评独立保留报告 · 统计与筛选覆盖全部报告</span></div>
+        <div className="report-toolbar" role="region" aria-label="报告筛选">
+          <h2>{query || taskType || model || analysis ? "筛选结果" : "全部报告"} <span className="badge">{total ?? "…"}</span></h2>
+          <label className="report-search">
+            <Search size={15} aria-hidden="true" />
+            <input aria-label="搜索报告或任务" placeholder="搜索报告或任务" value={query}
+              onChange={event => { setOffset(0); setQuery(event.target.value); }} />
+          </label>
+          <label className="select-field"><span>任务类型</span>
+            <select value={taskType} onChange={event => { setOffset(0); setTaskType(event.target.value); }}>
+              <option value="">全部</option><option value="accuracy">精度</option><option value="performance">性能</option><option value="other">其他</option>
+            </select>
+          </label>
+          <label className="select-field"><span>模型</span>
+            <select value={model} onChange={event => { setOffset(0); setModel(event.target.value); }}>
+              <option value="">全部模型</option>
+              {[...new Set([...filters.models, ...(model ? [model] : [])])].map(value => <option key={value}>{value}</option>)}
+            </select>
+          </label>
+          <label className="select-field report-analysis-filter"><span>分析状态</span>
+            <select value={analysis} onChange={event => { setOffset(0); setAnalysis(event.target.value); }}>
+              <option value="">全部分析状态</option>
+              {[...new Set([...filters.analysis_statuses, ...(analysis ? [analysis] : [])])].map(value => <option key={value} value={value}>{analysisLabel(value)}</option>)}
+            </select>
+          </label>
+          <button onClick={() => setRefresh(value => value + 1)}><RefreshCw size={14} />刷新</button>
+        </div>
         {(message || loading) && <p role="status">{message || "报告加载中…"}</p>}
         <div className="table-wrap">
           <table className="reports-table">
             <thead>
               <tr>
-                <th>报告 / 任务</th>
-                <th>模型</th>
-                <th>报告状态</th>
-                <th>有效历史</th>
-                <th>结果覆盖</th>
-                <th>准确率</th>
-                <th>生成时间</th><th>分析状态</th>
-                <th>操作</th>
+                <th>报告 / 任务</th><th>模型 / 数据集</th><th>结果覆盖</th><th className="report-accuracy">准确率</th>
+                <th>报告 / 分析状态</th><th>有效历史</th><th>生成时间</th><th>操作</th>
               </tr>
             </thead>
             <tbody>
-              {rows.map((row) => (
-                <tr key={row.id}>
-                  <td>
-                    <b>{row.id.slice(0, 8)}</b>
-                    <small title={row.run_id}>任务：{row.run_id.slice(0, 8)}</small>
-                  </td>
-                  <td>{row.remote_model}</td>
-                  <td>
-                    <span className={`report-validity-badge ${row.validity === "complete" ? "complete" : row.validity === "partial" ? "partial" : "error"}`}>
-                      {row.task_type === "performance" ? (row.validity === "complete" ? "性能结果完整" : "性能结果不完整") : validityLabels[row.validity] || "状态待确认"}
-                    </span>
-                    <small className="report-context">{row.task_type === "performance" ? "性能测评" : "探索 · 门禁不适用"}</small>
-                    {row.evidence_status !== "verified" && <small>原始证据暂不可用，成绩不参与比较。</small>}
-                  </td>
-                  <td>
-                    <span className={`badge ${row.review_status === "approved" ? "green" : row.review_status === "revoked" ? "orange" : "neutral"}`}>
-                      {reviewLabels[row.review_status] || row.review_status}
-                    </span>
-                    {row.reviewed_at && <small>{new Date(row.reviewed_at).toLocaleString("zh-CN")}</small>}
-                  </td>
-                  <td>
-                    {row.task_type === "performance" ? "性能测评" : <>{row.summary.successful_samples}/{row.summary.expected_samples}
-                    <small>
-                      执行 {row.summary.executed_attempts} 次 · 失败 {row.summary.failed_samples} · 缺测 {row.summary.missing_samples}
-                    </small>
-                    <small>
-                      {row.dataset_key || "GPQA"} · {row.summary.subset_scope === "lite" ? "Lite" : row.summary.subset_scope}
-                    </small></>}
-                  </td>
-                  <td>
-                    {row.evidence_status !== "verified" || row.summary.accuracy === null ? "—" : `${row.summary.accuracy}%`}
-                    {row.task_type === "accuracy" && row.validity === "partial" && <small>仅成功样本</small>}
-                  </td>
-                  <td>{new Date(row.created_at).toLocaleString("zh-CN")}</td><td><span className={`report-analysis-badge analysis-${row.analysis_status}`}>{analysisLabel(row.analysis_status)}</span></td>
-                  <td>
-                    <button className="run-report-action" onClick={() => open(row.id)}>
-                      查看报告
-                    </button>
-                    <button
-                      onClick={() => review(row)}
-                      disabled={row.task_type === "performance" || reviewing === row.id || row.evidence_status !== "verified" || row.validity !== "complete"}
-                    >
-                      {row.review_status === "approved" ? "撤销有效历史" : "录入为有效历史"}
-                    </button>
-                  </td>
-                </tr>
-              ))}
+              {rows.map(row => <CatalogRow key={row.id} row={row} busy={!!reviewing || loading} open={open} review={review} />)}
             </tbody>
           </table>
           {!loading && !rows.length && !message && (

@@ -128,7 +128,7 @@ export function App() {
   }, [toast]);
 
   const title = poolPage ? (page.endsWith("/add") ? "添加 SSH 节点" : "SSH 资源池") : page.startsWith("run/") || page.startsWith("planned-run/")
-    ? "测评任务详情"
+    ? "任务详情"
     : page.startsWith("evaluate?")
       ? "新建探索测评"
       : page.startsWith("report/")
@@ -257,7 +257,7 @@ export function App() {
           <span className="dot" /> AutoEval <small>v{version}</small>
         </div>
       </aside>
-      <main className="main">
+      <main className={page.startsWith("run/") ? "main task-detail-page" : "main"}>
         <BackendConnection onExecutorFilesEnabled={setExecutorFilesEnabled} onWorkbenchEnabled={setWorkbenchEnabled} />
         <div className="breadcrumb">
           {page.startsWith("report/") ? (
@@ -278,12 +278,12 @@ export function App() {
           )}
           <AppearanceSettings />
         </div>
-        <header className="page-heading">
+        {!page.startsWith("run/") && <header className="page-heading">
           <div>
             <h1>{title}</h1>
             <p>{descriptions[page] || descriptions[page.split("/")[0]] || "查看执行概况、测评结果与历史证据。"}</p>
           </div>
-        </header>
+        </header>}
 
         {page === "home" && <Overview go={go} />}
         {(consolePage || (poolPage && poolReturn)) && <div hidden={!consolePage}>

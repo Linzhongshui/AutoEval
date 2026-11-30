@@ -29,7 +29,7 @@ export const baseParams = (i = 0): Param => ({
 
 export const isTerminal = (state: string) => ["completed", "failed", "cancelled"].includes(state);
 
-export const resourceLabel = (kind?: string) =>
+export const resourceLabel = (kind?: string | null) =>
   kind === "aisbench_monitor" ? "远程 AISBench" : kind === "customer_ssh" ? "客户 SSH 服务器" : "本机 Docker";
 
 export const formatTime = (value?: string) =>
@@ -59,10 +59,4 @@ export function datasetSampleProgress(dataset?: DatasetResult) {
     snapshot_kind: typeof observation.snapshot_kind === "string" ? observation.snapshot_kind : undefined,
     stale: observation.stale === true,
   };
-}
-
-export function datasetProgress(dataset: DatasetResult) {
-  const p = datasetSampleProgress(dataset);
-  if (p) return `已完成 ${p.finish_count}/${p.total_count}${p.stale ? "（已过期）" : ""}`;
-  return dataset.summary?.progress ? "执行状态已采集，等待样本计数" : "未采集样本进度";
 }

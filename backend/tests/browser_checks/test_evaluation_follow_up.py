@@ -73,9 +73,11 @@ def test_confirm_from_original_task(operation):
                     },
                 ]
             }
-        elif path == "/runs/task/monitor/log":
+        elif path == "/runs/task/monitor/log" and "shard_id=" in route.request.url:
             assert "round_number=2" in route.request.url and "shard_id=shard" in route.request.url
             data = {"content": "已归档的分片日志"}
+        elif path == "/runs/task/monitor/log":
+            data = {"content": "任务日志", "sha256": "a" * 64}
         route.fulfill(status=200, json={"data": data, "next_offset": None, "total": 0})
 
     with sync_playwright() as p:
@@ -91,10 +93,12 @@ def test_confirm_from_original_task(operation):
         origin = os.environ["AE_BROWSER_URL"].rstrip("/")
         if operation == "batch":
             page.goto(origin + "/#run/task")
+            page.get_by_label("Case数据集筛选").select_option("GPQA")
             page.get_by_role("checkbox", name="选择本页 Case").check()
             page.get_by_label("Case数据集筛选").select_option("MMMU-Pro")
             page.get_by_role("checkbox", name="选择 MMMU-Pro · q2").check()
-            page.get_by_role("button", name="批量重试（2）").click()
+            page.get_by_text("已选 2 项", exact=True).wait_for()
+            page.get_by_role("button", name="批量重试", exact=True).click()
             dialog = page.get_by_role("dialog", name="批量重试")
             dialog.get_by_text("已选择 2 个样本").click()
             for item in batch:
@@ -103,11 +107,13 @@ def test_confirm_from_original_task(operation):
             dialog.get_by_role("button", name="确认批量重试").click()
         elif operation != "resume":
             page.goto(origin + "/#run/task")
-            page.get_by_text("执行轮次", exact=True).click()
+            page.get_by_role("button", name="执行日志", exact=True).click()
             page.get_by_text("第 1 轮 · 首次执行", exact=True).wait_for()
             page.get_by_role("button", name="查看分片日志", exact=True).click()
             page.get_by_text("已归档的分片日志", exact=True).wait_for()
-            page.get_by_role("button", name="查看 Case", exact=True).click()
+            page.get_by_role("button", name="运行概览", exact=True).click()
+            assert page.get_by_role("region", name="执行轮次").count() == 0
+            page.get_by_role("button", name="查看样本", exact=True).click()
             table = page.get_by_test_id("case-attempts")
             table.get_by_role("columnheader", name="证据与轨迹", exact=True).wait_for()
             table.get_by_role("columnheader", name="重试", exact=True).wait_for()

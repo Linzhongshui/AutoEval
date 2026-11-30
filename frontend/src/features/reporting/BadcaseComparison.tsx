@@ -1,3 +1,4 @@
+import { ReportHint } from "./ReportHint";
 import { ArrowUpRight, Download } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { apiGet, apiPost, apiPostBlob } from "../../shared/api";
@@ -374,7 +375,7 @@ export function BadcaseComparison({
   return (
     <div className="stack badcase-page" data-testid="badcase-comparison">
       {embedded ? (
-        <div className="badcase-embedded-head">{configBlock}</div>
+        <details className="badcase-embedded-head"><summary>比较配置</summary>{configBlock}</details>
       ) : (
         <section className="card">
           <div className="spread">
@@ -430,7 +431,7 @@ export function BadcaseComparison({
           <strong>{summary.missing}</strong>
         </div>
         <div>
-          <span>有效历史报告</span>
+          <span>有效历史报告 <ReportHint label="有效历史">只比较模型服务、数据集、清单、工具版本和执行参数均匹配的已审核历史报告。</ReportHint></span>
           <strong>{summary.reports}</strong>
         </div>
       </section>
@@ -492,10 +493,7 @@ export function BadcaseComparison({
         </div>
         {message && <p role="status">{message}</p>}
         {summary.reports === 0 && (
-          <p className="notice">
-            暂无同配置已审核历史。失败 case 仅按“失败即复盘”的降级口径标为低可疑，不能推断本不该失败。
-            可先录入有效历史，或通过 API 测评建立同模型服务、同数据集、同清单、同工具版本、同参数的基准。
-          </p>
+          <p className="muted">暂无可比历史</p>
         )}
         <div className="table-wrap">
           <table className="badcase-table">
@@ -516,7 +514,7 @@ export function BadcaseComparison({
                 <th>历史平均</th>
                 <th>有效历史数</th>
                 <th>得分差</th>
-                <th>可疑度</th>
+                <th>可疑度 <ReportHint label="可疑度">结合当前得分、同配置历史和异常信号判断。缺少可比历史时，失败样本仅标为低可疑，供复盘。</ReportHint></th>
                 <th>操作</th>
               </tr>
             </thead>
@@ -631,8 +629,6 @@ export function BadcaseComparison({
                         )}
                         {!detail && !detailLoading && row.history.n === 0 && (
                           <div className="notice">
-                            暂无同配置已审核历史，无法进行同口径差异对比。请先在报告中把历史执行录入为有效历史；
-                            或通过 API 测评创建基准，基准的模型服务、数据集、清单、工具版本和执行参数必须与当前完全一致。
                             <a className="primary button" href="#console">前往新建测评</a>
                           </div>
                         )}
@@ -655,7 +651,7 @@ export function BadcaseComparison({
                                 </tr>
                               ))}
                               {!row.history.scores.length && (
-                                <tr><td colSpan={4} className="muted">暂无同配置历史得分。</td></tr>
+                                <tr><td colSpan={4} className="muted">暂无可比历史</td></tr>
                               )}
                             </tbody>
                           </table>

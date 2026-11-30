@@ -30,7 +30,7 @@ const missingLabel = (reason: string) => ({
   model_mapping_missing: "模型映射", target_missing: "模型服务绑定",
   tool_root_missing: "AISBench 源码目录", datasets_dir_missing: "数据集目录",
   task_path_missing: "任务目录或数据集版本", agent_missing: "Agent 参数",
-  startup_template_required: "启动模板",
+  startup_template_required: "标准仓缺少 benchmark_config.json，请补齐后同步新版本",
 }[reason] || reason);
 
 type StandardBundleView = { repository: string; revision: string; files: Record<string, string> };
@@ -60,7 +60,7 @@ type SavedEnvironment = {
   runtime_config?: Record<string, unknown>;
 };
 
-function CompileForm({ entry }: { entry: InputVersion }) {
+function CompileForm({ entry, onSaved }: { entry: InputVersion; onSaved: () => void }) {
   const agentDataset = ["DeepSWE", "AutomationBench"].includes(entry.benchmark);
   const [models, setModels] = useState<Model[]>([]);
   const [targets, setTargets] = useState<Target[]>([]);
@@ -189,11 +189,13 @@ function CompileForm({ entry }: { entry: InputVersion }) {
   const compile = async () => {
     setBusy(true); setMessage(""); setResult(null);
     try {
-      setResult(await apiPost<Compilation>(`/standard-inputs/${entry.id}/compile`, {
+      const snapshot = await apiPost<Compilation>(`/standard-inputs/${entry.id}/compile`, {
         input_policy: "repository", model_id: modelId || null, target_id: targetId || null, template_version: version,
         template: JSON.parse(template), adjustments: JSON.parse(adjustments), execution,
         datasets_dir: datasetsDir || null, task_path: taskPath || null, tool_root: effectiveRoot || null, resource_ids: boundIds,
-      }));
+      });
+      setResult(snapshot);
+      onSaved();
     } catch (error) { setMessage(error instanceof Error ? error.message : "输入编译失败"); }
     finally { setBusy(false); }
   };
@@ -209,7 +211,8 @@ function CompileForm({ entry }: { entry: InputVersion }) {
         if (service) setModelId(service.model_id);
         changed();
       }}>
-        <option value="">{targets.length ? "请选择已登记服务" : "暂无可选服务"}</option>
+        <option value="">{modelId && !targets.some(t => t.model_id === modelId)
+          ? "当前模型暂无已登记服务" : targets.length ? "请选择已登记服务" : "暂无可选服务"}</option>
         {[true, false].map(matching => {
           const group = targets.filter(t => (t.model_id === modelId) === matching);
           return group.length > 0 && <optgroup key={String(matching)}
@@ -246,6 +249,7 @@ function CompileForm({ entry }: { entry: InputVersion }) {
         {pathIssue && <p role="status">{pathIssue}</p>}
       </section>}
       </section>
+      {entry.startup_missing && <p className="notice">此版本缺少 benchmark_config.json。可先保存快照，补齐标准仓启动配置并同步新版本后再校验。</p>}
       <details className="input-advanced">
         <summary>高级兼容参数（历史接口）</summary>
         <div className="input-advanced-fields">
@@ -253,7 +257,6 @@ function CompileForm({ entry }: { entry: InputVersion }) {
           <label>启动模板 JSON<textarea aria-label="启动模板 JSON" spellCheck={false} rows={6} value={template} onChange={e => { setTemplate(e.target.value); changed(); }} /></label>
           <label>允许调整的参数 JSON<textarea aria-label="允许调整的参数 JSON" spellCheck={false} rows={6} value={adjustments} onChange={e => { setAdjustments(e.target.value); changed(); }} /></label>
           <small>两个 JSON 均使用 tool/subcommand/params 结构。标准锁定参数优先。请勿填写环境、端点或命令行绕过参数。修改模板内容时请使用新版本。</small>
-          {entry.startup_missing && <small>标准仓缺少 benchmark_config.json。请在标准仓补齐后同步新版本。</small>}
         </div>
       </details>
       <div ref={feedback} className="input-feedback" aria-live="polite">
@@ -261,29 +264,32 @@ function CompileForm({ entry }: { entry: InputVersion }) {
       {result && <section className="stack" aria-label="输入校验结果"><h3>{result.input_ready ? "输入字段校验通过" : "输入待补全"}</h3>{result.blocking_reasons.length > 0 && <ul>{result.blocking_reasons.map((reason) => <li key={reason}>{missingLabel(reason)}</li>)}</ul>}<small>配置 SHA-256：{result.sha256}</small><details open><summary>脱敏启动配置</summary><pre className="snapshot">{JSON.stringify(result.config, null, 2)}</pre></details><details><summary>锁定字段、来源及覆盖差异</summary><pre className="snapshot">{JSON.stringify({ locked_fields: result.locked_fields, field_sources: result.field_sources, overrides: result.overrides }, null, 2)}</pre></details></section>}
       </div>
     </div>
-    <footer><small>保存后可在控制台选择此配置。</small><button className="primary" disabled={busy || !!pathIssue} onClick={() => void compile()}>{busy ? "校验中…" : "校验并保存输入快照"}</button></footer>
+    <footer><small role="status">{result
+      ? result.input_ready ? "输入快照已保存。请在控制台选择对应的模型服务和数据集。" : "输入快照已保存。请补全上方缺失项后再次保存，才能在控制台选择。"
+      : pathIssue || "输入齐备的快照可在控制台选择。"}</small><button className="primary" disabled={busy || !!pathIssue} onClick={() => void compile()}>{busy ? "校验中…" : "校验并保存输入快照"}</button></footer>
   </div>;
 }
 
-function InputDetail({ entry }: { entry: InputVersion }) {
+function InputDetail({ entry, revision, onSaved }: { entry: InputVersion; revision: number; onSaved: () => void }) {
   const tags = useRepositoryTags();
   const [detail, setDetail] = useState(entry);
   const [message, setMessage] = useState("");
   useEffect(() => {
     const controller = new AbortController();
+    setMessage("");
     apiGet<InputVersion>(`/standard-inputs/${entry.id}`, controller.signal).then((row) => { if (!controller.signal.aborted) setDetail(row); }).catch(() => { if (!controller.signal.aborted) setMessage("历史编译记录加载失败"); });
     return () => controller.abort();
-  }, [entry.id]);
+  }, [entry.id, revision]);
   const config = detail.files?.["standard_config.json"] ? JSON.parse(detail.files?.["standard_config.json"].raw) : {};
   return <div className="stack standard-detail input-detail">
     <header className="input-context"><div><strong>{detail.source_model}</strong><small>版本 · {tagLabel(tags, detail.revision)}</small></div>
-    <ManagementDrawer title="补全启动参数与模型映射"><CompileForm entry={detail} /></ManagementDrawer></header>
+    <ManagementDrawer title="补全启动参数与模型映射"><CompileForm entry={detail} onSaved={onSaved} /></ManagementDrawer></header>
     <section className="input-parameters"><div className="spread"><h3>{detail.benchmark}</h3><small>标准参数 · 只读</small></div><AdapterFields value={config} readonly /></section>
     <details><summary>来源与校验信息</summary><p>提交：{detail.revision}</p><p>内容 SHA-256：{detail.sha256}</p><p>平台映射：{detail.mapping?.dataset || "未提供映射"} / {detail.mapping?.variant || "—"}</p></details>
     {Object.entries(detail.files || {}).map(([name, file]) => <details key={name}><summary>{name}{name === "baseline.json" ? "（来源附件，未设为正式基线）" : ""}</summary><a href={`https://github.com/SJTUyh/AutoEval-Standard/blob/${detail.revision}/${file.path}`} target="_blank" rel="noreferrer">查看来源文件</a><small>SHA-256：{file.sha256}</small><pre className="snapshot">{file.raw}</pre></details>)}
 
     {message && <p role="alert">{message}</p>}
-    <details><summary>历史编译快照（最近 20 条）</summary>{detail.compilations?.length ? detail.compilations.map((item) => <div key={item.sha256}><p>{item.template_version} · {item.input_ready ? "输入齐备" : "待补全"} · {item.model_id || "未映射模型"}</p><pre className="snapshot">{JSON.stringify(item, (key, value) => key === "approval_status" || key === "approved_by" ? undefined : value, 2)}</pre></div>) : <p>暂无编译记录；保存后重新打开详情可查看。</p>}</details>
+    <details><summary>历史编译快照（最近 20 条）</summary>{detail.compilations?.length ? detail.compilations.map((item) => <div key={item.sha256}><p>{item.template_version} · {item.input_ready ? "输入齐备" : "待补全"} · {item.model_id || "未映射模型"}</p><pre className="snapshot">{JSON.stringify(item, (key, value) => key === "approval_status" || key === "approved_by" ? undefined : value, 2)}</pre></div>) : <p>暂无编译记录。</p>}</details>
   </div>;
 }
 
@@ -372,6 +378,6 @@ export function StandardInputs() {
       <label>模型<select aria-label="筛选标准模型" value={modelFilter} onChange={e => { setModelFilter(e.target.value); setOffset(0); }}><option value="">全部模型</option>{options.models.map(m => <option key={m} value={m}>{m}</option>)}</select></label>
       <label>数据集<select aria-label="筛选标准数据集" value={datasetFilter} onChange={e => { setDatasetFilter(e.target.value); setOffset(0); }}><option value="">全部数据集</option>{options.datasets.map(d => <option key={d} value={d}>{d}</option>)}</select></label>
     </div>
-    <div className="table-wrap"><table><thead><tr><th>来源模型</th><th>基准 / 变体</th><th>版本 / 提交</th><th>状态</th><th>操作</th></tr></thead><tbody>{rows.map((row) => <tr key={row.id}><td>{row.source_model}</td><td>{row.benchmark}<small>平台内部映射：{row.mapping?.dataset || "未提供映射"} / {row.mapping?.variant || "—"}</small></td><td title={row.revision}>{tagLabel(tags, row.revision)}<small>{row.revision.slice(0, 12)}</small></td><td>{row.standard_config_status === "complete" ? "标准配置齐备" : "标准仓缺少启动配置"}<small>服务：{row.service_status === "bound" ? "已绑定" : "未绑定"}</small><small>执行入口未接入</small></td><td><ManagementDrawer title="查看输入详情"><InputDetail entry={row} /></ManagementDrawer></td></tr>)}</tbody></table></div>{!rows.length && <p className="empty">暂无标准仓输入版本</p>}<OffsetPagination label="标准输入" offset={offset} nextOffset={next} onChange={setOffset} disabled={busy} />
+    <div className="table-wrap"><table><thead><tr><th>来源模型</th><th>基准 / 变体</th><th>版本 / 提交</th><th>状态</th><th>操作</th></tr></thead><tbody>{rows.map((row) => <tr key={row.id}><td>{row.source_model}</td><td>{row.benchmark}<small>平台内部映射：{row.mapping?.dataset || "未提供映射"} / {row.mapping?.variant || "—"}</small></td><td title={row.revision}>{tagLabel(tags, row.revision)}<small>{row.revision.slice(0, 12)}</small></td><td>{row.standard_config_status === "complete" ? "标准配置齐备" : "标准仓缺少启动配置"}<small>服务：{row.service_status === "bound" ? "已绑定" : "未绑定"}</small><small>{row.latest_compilation ? row.latest_compilation.input_ready ? "最近快照：输入齐备" : "最近快照：待补全" : "尚未保存快照"}</small></td><td><ManagementDrawer title="查看输入详情"><InputDetail entry={row} revision={revision} onSaved={() => setRevision(v => v + 1)} /></ManagementDrawer></td></tr>)}</tbody></table></div>{!rows.length && <p className="empty">暂无标准仓输入版本</p>}<OffsetPagination label="标准输入" offset={offset} nextOffset={next} onChange={setOffset} disabled={busy} />
   </section>;
 }

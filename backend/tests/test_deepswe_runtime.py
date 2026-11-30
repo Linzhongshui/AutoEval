@@ -1,5 +1,6 @@
 import copy
 import json
+import os
 import sys
 from pathlib import Path
 from unittest.mock import Mock
@@ -25,6 +26,10 @@ from autoeval_runtime import native_predictions, planning_runtime
         ("harbor_deepswe-v1.1", "other", None, "https://model.example/v1", False),
         ("automationbench", "mini-swe-agent", None, "https://model.example/v1", False),
     ],
+)
+@pytest.mark.skipif(
+    not hasattr(os, "fwalk"),
+    reason="harbor_details indexes the output tree with POSIX fwalk/dir_fd",
 )
 def test_harbor_adaptor_receives_model_and_offline_env(
     tmp_path, monkeypatch, dataset, agent, import_path, endpoint, offline

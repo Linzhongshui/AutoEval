@@ -100,12 +100,6 @@ class Settings(BaseSettings):
                 "Production OAuth requires at least one fully configured enabled provider "
                 "(matching credentials for a provider listed in AE_OAUTH_ENABLED_PROVIDERS)"
             )
-        if not (self.superadmin_accounts or self.admin_accounts):
-            raise ValueError(
-                "Production requires at least one bootstrap account "
-                "(AE_SUPERADMIN_ACCOUNTS or AE_ADMIN_ACCOUNTS with provider:provider_uid), "
-                "otherwise the platform could end up with no privileged account"
-            )
         # 生产环境的 state/会话 Cookie 带 Secure 标记，只有 HTTPS 才能携带；
         # 同时拒绝回环地址（本机调试配置误带进生产会导致登录回调失败）。
         loopback_hosts = {"localhost", "127.0.0.1", "::1"}
@@ -119,8 +113,15 @@ class Settings(BaseSettings):
                     f"Production requires an HTTPS {label}: "
                     "secure session cookies are not sent over plain HTTP"
                 )
-            if (parsed.hostname or "").lower() in loopback_hosts:
+            if not parsed.hostname or parsed.hostname in loopback_hosts:
                 raise ValueError(f"Production requires a public {label}")
+        if urllib.parse.urlsplit(self.frontend_origin).hostname != urllib.parse.urlsplit(
+            self.oauth_redirect_base
+        ).hostname:
+            raise ValueError(
+                "AE_FRONTEND_ORIGIN and AE_OAUTH_REDIRECT_BASE must use the same hostname "
+                "for OAuth state and session cookies"
+            )
         return self
 
 

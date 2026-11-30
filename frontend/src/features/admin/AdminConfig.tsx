@@ -4,15 +4,9 @@ import { apiGet, apiPut, ApiError } from "../../shared/api";
 import { Card } from "../../shared/ui/Card";
 import { Note } from "../../shared/ui/Note";
 import { Info } from "lucide-react";
+import type { components } from "../../shared/types/api";
 
-export type AdminConfigView = {
-  enforce_task_budget: boolean;
-  evaluation_follow_up_enabled: boolean;
-  langfuse_browser_url: string | null;
-  langfuse_host: string | null;
-  langfuse_project_id: string | null;
-  billing_execution_config: string | null;
-};
+export type AdminConfigView = components["schemas"]["AdminConfigView"];
 
 export function AdminConfig({ notify }: { notify: (message: string) => void }) {
   const [view, setView] = useState<AdminConfigView | null>(null);

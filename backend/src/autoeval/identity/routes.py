@@ -13,6 +13,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from autoeval.identity.guards import SESSION_COOKIE, local_principal, resolve_principal
 from autoeval.identity.models import OAuthState, PlatformUser, UserSession
 from autoeval.identity.providers import OAuthFlowError, available_providers
+from autoeval.identity.schemas import AuthResponse, CurrentUserView, LogoutResult, ProviderOption
 from autoeval.infrastructure.config import Settings
 
 logger = logging.getLogger("autoeval.identity")
@@ -61,7 +62,7 @@ def _superadmin_accounts(settings: Settings) -> set[str]:
     return {entry.strip() for entry in settings.superadmin_accounts if ":" in entry}
 
 
-@router.get("/providers")
+@router.get("/providers", response_model=AuthResponse[list[ProviderOption]])
 async def providers(request: Request):
     settings: Settings = request.app.state.settings
     return {
@@ -72,7 +73,7 @@ async def providers(request: Request):
     }
 
 
-@router.get("/login/{provider}")
+@router.get("/login/{provider}", status_code=302, response_class=RedirectResponse)
 async def login(request: Request, provider: str):
     settings: Settings = request.app.state.settings
     flow = available_providers(settings).get(provider)
@@ -105,7 +106,7 @@ async def login(request: Request, provider: str):
     return response
 
 
-@router.get("/callback/{provider}")
+@router.get("/callback/{provider}", status_code=302, response_class=RedirectResponse)
 async def callback(
     request: Request,
     provider: str,
@@ -220,7 +221,7 @@ async def callback(
     return response
 
 
-@router.post("/logout")
+@router.post("/logout", response_model=AuthResponse[LogoutResult])
 async def logout(request: Request):
     settings: Settings = request.app.state.settings
     raw = request.cookies.get(SESSION_COOKIE)
@@ -244,7 +245,11 @@ async def logout(request: Request):
     return response
 
 
-@router.get("/me")
+@router.get(
+    "/me",
+    response_model=AuthResponse[CurrentUserView],
+    responses={401: {"description": "Login required"}},
+)
 async def me(request: Request):
     settings: Settings = request.app.state.settings
     principal = await resolve_principal(request)

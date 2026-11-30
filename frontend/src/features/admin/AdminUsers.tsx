@@ -3,17 +3,9 @@ import { Ban, RotateCcw, Search } from "lucide-react";
 import { apiGetPage, apiPatch, ApiError } from "../../shared/api";
 import { Badge } from "../../shared/ui/Badge";
 import type { CurrentUser } from "../identity/useCurrentUser";
+import type { components } from "../../shared/types/api";
 
-export type AdminUser = {
-  id: string;
-  provider: string;
-  login: string;
-  display_name: string;
-  email: string | null;
-  role: "superadmin" | "admin" | "regular";
-  suspended_at: string | null;
-  created_at: string | null;
-};
+export type AdminUser = components["schemas"]["AdminUserView"];
 
 const roleLabels = {
   superadmin: "超级管理员",

@@ -1,12 +1,10 @@
 """R08 admin endpoints: user administration, config management and audit trails."""
 
-import os
 import uuid as uuid_lib
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 
 import httpx
-import pytest
 from sqlalchemy import delete, select
 
 from autoeval.entrypoints.api import create_app
@@ -17,19 +15,6 @@ from autoeval.infrastructure.db import create_database
 from autoeval.infrastructure.platform_config import (
     PlatformConfig,
     load_config_overlay,
-)
-
-DATABASE_URL = "postgresql+asyncpg://autoeval:autoeval-dev-pw@127.0.0.1:5432/autoeval"
-INFRA_ONLY = pytest.mark.skipif(
-    os.getenv("AE_INFRA_TEST") != "1", reason="Requires real PostgreSQL"
-)
-# 会改写 platform_config 的专项必须连接独立测试库，避免清空共享开发库的
-# 预算/跟进/Langfuse 配置。未配置 AE_INFRA_DATABASE_URL 时直接跳过；
-# 使用前需先建库并执行 alembic upgrade head（见 docs/pr-review-resolve-isolated-config-test.md）。
-ISOLATED_DB_URL = os.getenv("AE_INFRA_DATABASE_URL")
-ISOLATED_ONLY = pytest.mark.skipif(
-    os.getenv("AE_INFRA_TEST") != "1" or not ISOLATED_DB_URL,
-    reason="Requires real PostgreSQL and AE_INFRA_DATABASE_URL (isolated test database)",
 )
 
 
@@ -107,9 +92,10 @@ async def test_load_config_overlay_failure_returns_false():
     assert await load_config_overlay(BrokenSessions(), _settings()) is False
 
 
-@INFRA_ONLY
-async def test_admin_users_regular_forbidden_live():
-    settings = _settings(auth_mode="oauth", oauth_enabled_providers=[], database_url=DATABASE_URL)
+async def test_admin_users_regular_forbidden_live(isolated_database_url):
+    settings = _settings(
+        auth_mode="oauth", oauth_enabled_providers=[], database_url=isolated_database_url
+    )
     app = _make_app(settings)
     engine, sessions = create_database(settings)
     user, session_id = await _make_user(sessions, "regular")
@@ -128,9 +114,10 @@ async def test_admin_users_regular_forbidden_live():
         await engine.dispose()
 
 
-@INFRA_ONLY
-async def test_admin_users_list_search_and_pagination_live():
-    settings = _settings(auth_mode="oauth", oauth_enabled_providers=[], database_url=DATABASE_URL)
+async def test_admin_users_list_search_and_pagination_live(isolated_database_url):
+    settings = _settings(
+        auth_mode="oauth", oauth_enabled_providers=[], database_url=isolated_database_url
+    )
     app = _make_app(settings)
     engine, sessions = create_database(settings)
     admin, admin_session = await _make_user(sessions, "admin")
@@ -159,12 +146,11 @@ async def test_admin_users_list_search_and_pagination_live():
         await engine.dispose()
 
 
-@ISOLATED_ONLY
-async def test_role_changes_require_superadmin_live():
+async def test_role_changes_require_superadmin_live(isolated_database_url):
     """角色变更收归超管：管理员不能提拔/降级任何人、不能停用管理员；
     超管可任免三角色；最后一位有效超管受保护；降级即时生效（旧会话 403）。"""
     settings = _settings(
-        auth_mode="oauth", oauth_enabled_providers=[], database_url=ISOLATED_DB_URL
+        auth_mode="oauth", oauth_enabled_providers=[], database_url=isolated_database_url
     )
     app = _make_app(settings)
     engine, sessions = create_database(settings)
@@ -312,9 +298,10 @@ async def test_role_changes_require_superadmin_live():
         await engine.dispose()
 
 
-@INFRA_ONLY
-async def test_admin_suspend_revokes_sessions_and_restore_live():
-    settings = _settings(auth_mode="oauth", oauth_enabled_providers=[], database_url=DATABASE_URL)
+async def test_admin_suspend_revokes_sessions_and_restore_live(isolated_database_url):
+    settings = _settings(
+        auth_mode="oauth", oauth_enabled_providers=[], database_url=isolated_database_url
+    )
     app = _make_app(settings)
     engine, sessions = create_database(settings)
     admin, admin_session = await _make_user(sessions, "admin")
@@ -355,12 +342,11 @@ async def test_admin_suspend_revokes_sessions_and_restore_live():
         await engine.dispose()
 
 
-@ISOLATED_ONLY
-async def test_admin_config_read_write_and_startup_overlay_live():
+async def test_admin_config_read_write_and_startup_overlay_live(isolated_database_url):
     # 本用例会改写 platform_config：只在独立测试库（AE_INFRA_DATABASE_URL）上运行，
     # 绝不触碰共享开发库的预算、跟进与 Langfuse 配置。
     settings = _settings(
-        auth_mode="oauth", oauth_enabled_providers=[], database_url=ISOLATED_DB_URL
+        auth_mode="oauth", oauth_enabled_providers=[], database_url=isolated_database_url
     )
     app = _make_app(settings)
     engine, sessions = create_database(settings)
@@ -425,7 +411,7 @@ async def test_admin_config_read_write_and_startup_overlay_live():
             assert removed_key.status_code == 422
         # 模拟重启：新进程用全新 Settings 启动时从库里重新叠加
         fresh = _settings(
-            auth_mode="oauth", oauth_enabled_providers=[], database_url=ISOLATED_DB_URL
+            auth_mode="oauth", oauth_enabled_providers=[], database_url=isolated_database_url
         )
         await load_config_overlay(sessions, fresh)
         assert fresh.enforce_task_budget is True
@@ -473,8 +459,7 @@ async def test_admin_config_read_write_and_startup_overlay_live():
         await engine.dispose()
 
 
-@INFRA_ONLY
-async def test_production_maintenance_endpoints_stay_guarded_live():
+async def test_production_maintenance_endpoints_stay_guarded_live(isolated_database_url):
     """正式环境（oauth）下维护接口不被测试/本地放行：匿名 401、普通用户 403、管理员可执行。"""
     settings = _settings(
         environment="production",
@@ -482,10 +467,10 @@ async def test_production_maintenance_endpoints_stay_guarded_live():
         oauth_enabled_providers=["github"],
         github_client_id="gid",
         github_client_secret="gsec",
-        oauth_redirect_base="https://api.example.com",
+        oauth_redirect_base="https://app.example.com",
         frontend_origin="https://app.example.com",
-        superadmin_accounts=["gitcode:1"],
-        database_url=DATABASE_URL,
+        superadmin_accounts=["github:1"],
+        database_url=isolated_database_url,
     )
     app = _make_app(settings)
     engine, sessions = create_database(settings)

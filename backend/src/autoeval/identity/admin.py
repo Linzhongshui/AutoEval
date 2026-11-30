@@ -17,6 +17,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from autoeval.identity.guards import Principal, require_admin
 from autoeval.identity.models import PlatformUser, UserSession
+from autoeval.identity.schemas import AdminConfigView, AdminUserView
 from autoeval.infrastructure.audit import record_audit
 from autoeval.infrastructure.config import Settings
 from autoeval.infrastructure.platform_config import (
@@ -26,6 +27,7 @@ from autoeval.infrastructure.platform_config import (
     persist_config_values,
     validate_config_updates,
 )
+from autoeval.infrastructure.responses import Envelope, TotalPageEnvelope
 
 logger = logging.getLogger("autoeval.admin")
 router = APIRouter(prefix="/api/autoeval/v1/admin", tags=["admin"])
@@ -89,7 +91,7 @@ def _ensure_not_last_superadmin(locked_superadmins, user_id, action: str) -> Non
         raise HTTPException(409, f"最后一个有效超级管理员不可{action}")
 
 
-@router.get("/users")
+@router.get("/users", response_model=TotalPageEnvelope[AdminUserView])
 async def list_users(
     request: Request,
     principal: Principal = ADMIN_GUARD,
@@ -138,7 +140,7 @@ class UserPatch(BaseModel):
     suspended: bool | None = None
 
 
-@router.patch("/users/{user_id}")
+@router.patch("/users/{user_id}", response_model=Envelope[AdminUserView])
 async def update_user(
     request: Request,
     user_id: uuid_lib.UUID,
@@ -231,7 +233,7 @@ def _config_view(settings: Settings) -> dict:
     return data
 
 
-@router.get("/config")
+@router.get("/config", response_model=Envelope[AdminConfigView])
 async def get_config(request: Request, principal: Principal = ADMIN_GUARD):
     settings: Settings = request.app.state.settings
     return {"data": _config_view(settings), "request_id": request.state.request_id}
@@ -241,7 +243,7 @@ class ConfigUpdate(BaseModel):
     updates: dict[str, Any]
 
 
-@router.put("/config")
+@router.put("/config", response_model=Envelope[AdminConfigView])
 async def update_config(
     request: Request,
     body: ConfigUpdate,

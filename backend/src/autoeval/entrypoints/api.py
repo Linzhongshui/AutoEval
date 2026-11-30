@@ -126,7 +126,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(targets_router, dependencies=user_guard)
     app.include_router(ssh_resources_router, dependencies=user_guard)
     app.include_router(resources_router, dependencies=user_guard)
-    app.include_router(runs_router, dependencies=user_guard)
+    if settings.environment in {"development", "test"}:
+        app.include_router(runs_router, dependencies=user_guard)
     app.include_router(evaluations_router, dependencies=user_guard)
     app.include_router(leaderboard_router, dependencies=user_guard)
     app.include_router(analysis_router, dependencies=user_guard)

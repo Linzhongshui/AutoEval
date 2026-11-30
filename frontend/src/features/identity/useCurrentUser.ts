@@ -1,17 +1,9 @@
 import { useEffect, useState } from "react";
 import { apiGet, ApiError } from "../../shared/api";
+import type { components } from "../../shared/types/api";
 
-export type CurrentUser = {
-  id: string;
-  provider: string;
-  login: string;
-  display_name: string;
-  email: string | null;
-  avatar_url: string | null;
-  role: "superadmin" | "admin" | "regular";
-};
-
-export type ProviderOption = { provider: string; display_name: string };
+export type CurrentUser = components["schemas"]["CurrentUserView"];
+export type ProviderOption = components["schemas"]["ProviderOption"];
 
 export type AuthState =
   | { status: "loading" }

@@ -8,7 +8,6 @@
 import asyncio
 import hashlib
 import json
-import os
 import uuid as uuid_lib
 from datetime import UTC, datetime, timedelta
 
@@ -17,26 +16,13 @@ import pytest
 from botocore.exceptions import BotoCoreError, ClientError
 from sqlalchemy import delete, select
 
-from autoeval.catalog.datasets import storage, write_manifest
+from autoeval.catalog.datasets import canonical_manifest, storage, write_manifest
 from autoeval.entrypoints.api import create_app
 from autoeval.evaluation.models import EvaluationReport
 from autoeval.identity.models import PlatformUser, UserSession
 from autoeval.infrastructure.config import Settings
 from autoeval.infrastructure.db import create_database
 from autoeval.infrastructure.models import EvaluationRun, RunSnapshot
-
-DATABASE_URL = "postgresql+asyncpg://autoeval:autoeval-dev-pw@127.0.0.1:5432/autoeval"
-INFRA_ONLY = pytest.mark.skipif(
-    os.getenv("AE_INFRA_TEST") != "1", reason="Requires real PostgreSQL"
-)
-# 审核专项会写入报告/审计（audit_event 数据库级不可变，无法清理），
-# 必须连接独立测试库，避免在共享开发库留下测试数据。未配置
-# AE_INFRA_DATABASE_URL 时直接跳过。
-ISOLATED_DB_URL = os.getenv("AE_INFRA_DATABASE_URL")
-ISOLATED_ONLY = pytest.mark.skipif(
-    os.getenv("AE_INFRA_TEST") != "1" or not ISOLATED_DB_URL,
-    reason="Requires real PostgreSQL and AE_INFRA_DATABASE_URL (isolated test database)",
-)
 
 
 def _settings(**overrides) -> Settings:
@@ -89,7 +75,8 @@ async def _make_report_with_evidence(sessions, settings) -> EvaluationReport:
     对象存储不可用时直接跳过（不会退回到真实报告）。
     """
     run_id = uuid_lib.uuid4()
-    snapshot_sha = hashlib.sha256(b"{}").hexdigest()
+    snapshot = {"remote_model": "report-role-fixture"}
+    snapshot_sha = hashlib.sha256(canonical_manifest(snapshot)).hexdigest()
     body = {
         "schema_version": "gpqa-report.v1",
         "run_id": str(run_id),
@@ -107,7 +94,7 @@ async def _make_report_with_evidence(sessions, settings) -> EvaluationReport:
     async with sessions() as session:
         run = EvaluationRun(
             id=run_id,
-            trigger_scope=f"test-report-roles:{uuid_lib.uuid4().hex[:8]}",
+            trigger_scope="local-operator:evaluation",
             idempotency_key=uuid_lib.uuid4().hex,
             request_hash=uuid_lib.uuid4().hex,
             state="completed",
@@ -120,7 +107,7 @@ async def _make_report_with_evidence(sessions, settings) -> EvaluationReport:
             RunSnapshot(
                 run_id=run_id,
                 schema_version="test.v1",
-                canonical_body={},
+                canonical_body=snapshot,
                 sha256=snapshot_sha,
             )
         )
@@ -158,15 +145,18 @@ async def _cleanup_report(sessions, settings, report: EvaluationReport):
         pass
 
 
-@INFRA_ONLY
-async def test_report_visibility_consistent_across_entrances_live():
+async def test_report_visibility_consistent_across_entrances_live(isolated_database_url):
     """普通账号从报告列表、报告详情、按任务查询三个入口读取同一份报告，结果一致；
     匿名访问三个入口均返回 401。"""
-    settings = _settings(auth_mode="oauth", oauth_enabled_providers=[], database_url=DATABASE_URL)
+    settings = _settings(
+        auth_mode="oauth", oauth_enabled_providers=[], database_url=isolated_database_url
+    )
     app = _make_app(settings)
     engine, sessions = create_database(settings)
     regular, regular_session = await _make_user(sessions, "regular")
+    report = None
     try:
+        report = await _make_report_with_evidence(sessions, settings)
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://test"
         ) as anon:
@@ -180,11 +170,10 @@ async def test_report_visibility_consistent_across_entrances_live():
             base_url="http://test",
             cookies={"ae_session": str(regular_session)},
         ) as client:
-            listing = await client.get("/api/autoeval/v1/reports?limit=5&offset=0")
+            listing = await client.get(f"/api/autoeval/v1/reports?query={report.id}")
             assert listing.status_code == 200
             rows = listing.json()["data"]
-            if not rows:
-                pytest.skip("开发库暂无归档报告，跳过三入口一致性核对")
+            assert [row["id"] for row in rows] == [str(report.id)]
             picked = rows[0]
             detail = await client.get(f"/api/autoeval/v1/reports/{picked['id']}")
             assert detail.status_code == 200
@@ -201,15 +190,16 @@ async def test_report_visibility_consistent_across_entrances_live():
             assert run_detail.status_code == 200
             assert run_detail.json()["data"]["id"] == picked["run_id"]
     finally:
+        if report is not None:
+            await _cleanup_report(sessions, settings, report)
         await _cleanup_user(sessions, regular.id)
         await engine.dispose()
 
 
-@ISOLATED_ONLY
-async def test_report_review_requires_admin_and_keeps_state_live():
+async def test_report_review_requires_admin_and_keeps_state_live(isolated_database_url):
     """普通用户审核报告 → 403 且状态不变；管理员对专项自建报告的审核与撤销均生效。"""
     settings = _settings(
-        auth_mode="oauth", oauth_enabled_providers=[], database_url=ISOLATED_DB_URL
+        auth_mode="oauth", oauth_enabled_providers=[], database_url=isolated_database_url
     )
     app = _make_app(settings)
     engine, sessions = create_database(settings)
@@ -271,11 +261,12 @@ async def test_report_review_requires_admin_and_keeps_state_live():
         await engine.dispose()
 
 
-@INFRA_ONLY
-async def test_workbench_governance_requires_admin_live():
+async def test_workbench_governance_requires_admin_live(isolated_database_url):
     """后台条目列表/录入/编辑/审核为治理操作：普通用户 403，管理员进入业务逻辑；
     发布榜对任意已登录用户开放。"""
-    settings = _settings(auth_mode="oauth", oauth_enabled_providers=[], database_url=DATABASE_URL)
+    settings = _settings(
+        auth_mode="oauth", oauth_enabled_providers=[], database_url=isolated_database_url
+    )
     app = _make_app(settings)
     engine, sessions = create_database(settings)
     regular, regular_session = await _make_user(sessions, "regular")

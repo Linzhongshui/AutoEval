@@ -1,8 +1,8 @@
 """Identity auth: settings parsing, provider OAuth flows and local-mode endpoints."""
 
-import os
 import uuid as uuid_lib
 from datetime import UTC, datetime, timedelta
+from urllib.parse import parse_qs, urlsplit
 
 import httpx
 import pytest
@@ -10,7 +10,7 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.exc import SQLAlchemyError
 
 from autoeval.entrypoints.api import create_app
-from autoeval.identity import ensure_superadmin_bootstrap, superadmin_bootstrap_error
+from autoeval.identity import ensure_superadmin_bootstrap
 from autoeval.identity.models import OAuthState, PlatformUser, UserSession
 from autoeval.identity.providers import (
     GitCodeProvider,
@@ -49,7 +49,7 @@ def _production_settings(**overrides) -> Settings:
         "oauth_enabled_providers": ["github"],
         "github_client_id": "gid",
         "github_client_secret": "gsec",
-        "oauth_redirect_base": "https://api.example.com",
+        "oauth_redirect_base": "https://app.example.com",
         "frontend_origin": "https://app.example.com",
         "admin_accounts": ["github:1"],
     }
@@ -94,7 +94,7 @@ def test_production_identity_config():
             auth_mode="oauth",
             github_client_id="gid",
             github_client_secret="gsec",
-            oauth_redirect_base="https://api.example.com",
+            oauth_redirect_base="https://app.example.com",
             frontend_origin="http://app.example.com",
             superadmin_accounts=["gitcode:1"],
         )  # 前端源为纯 HTTP：Secure Cookie 无法携带，登录回调必然失败
@@ -105,111 +105,117 @@ def test_production_identity_config():
             oauth_enabled_providers=["gitcode"],
             github_client_id="gid",
             github_client_secret="gsec",
-            oauth_redirect_base="https://api.example.com",
+            oauth_redirect_base="https://app.example.com",
             frontend_origin="https://app.example.com",
             superadmin_accounts=["gitcode:1"],
         )  # 只配置 GitHub 凭据但仅启用 GitCode：登录入口过滤后无可用方式
-    with pytest.raises(ValueError):
-        _settings(
-            environment="production",
-            auth_mode="oauth",
-            github_client_id="gid",
-            github_client_secret="gsec",
-            oauth_redirect_base="https://api.example.com",
-            frontend_origin="https://app.example.com",
-        )  # 无任何引导白名单：生产环境不允许建成无特权账号的平台
-    configured = _settings(
-        environment="production",
-        auth_mode="oauth",
-        github_client_id="gid",
-        github_client_secret="gsec",
-        oauth_redirect_base="https://api.example.com",
-        frontend_origin="https://app.example.com",
-        superadmin_accounts=["gitcode:1"],
+    with pytest.raises(ValueError, match="same hostname"):
+        _production_settings(oauth_redirect_base="https://api.example.com")
+    assert (
+        _production_settings(oauth_redirect_base="https://app.example.com:8443").auth_mode
+        == "oauth"
     )
-    assert configured.auth_mode == "oauth"
     gitcode_only = _settings(
         environment="production",
         auth_mode="oauth",
         oauth_enabled_providers=["gitcode"],
         gitcode_client_id="cid",
         gitcode_client_secret="csec",
-        oauth_redirect_base="https://api.example.com",
+        oauth_redirect_base="https://app.example.com",
         frontend_origin="https://app.example.com",
         superadmin_accounts=["gitcode:1"],
     )
     assert gitcode_only.auth_mode == "oauth"
 
 
-def test_superadmin_bootstrap_policy():
-    """首次部署只配置普通管理员时不满足超管产生条件；升级部署有既有超管即可。"""
-    assert superadmin_bootstrap_error(
-        environment="production", superadmin_accounts=[], valid_superadmin_count=0
+async def test_production_superadmin_bootstrap(isolated_database_url):
+    uid = uuid_lib.uuid4().hex
+    settings = _production_settings(database_url=isolated_database_url, admin_accounts=[])
+    engine, sessions = create_database(settings)
+    user = PlatformUser(
+        provider="github", provider_uid=uid, login="bootstrap", display_name="Bootstrap"
     )
-    assert (
-        superadmin_bootstrap_error(
-            environment="production", superadmin_accounts=[], valid_superadmin_count=1
-        )
-        is None
+    try:
+        # 空库、无可登录的引导账号，或引导项缺失 uid。
+        for accounts in ([], [f"gitcode:{uid}"], ["github:"]):
+            settings.superadmin_accounts = accounts
+            with pytest.raises(RuntimeError, match="superadmin"):
+                await ensure_superadmin_bootstrap(sessions, settings)
+
+        settings.superadmin_accounts = [f"github:{uid}"]
+        await ensure_superadmin_bootstrap(sessions, settings)
+        async with sessions.begin() as session:
+            session.add(user)
+        # 已有普通账号再次登录时不会获得引导角色。
+        with pytest.raises(RuntimeError, match="superadmin"):
+            await ensure_superadmin_bootstrap(sessions, settings)
+
+        async with sessions.begin() as session:
+            stored = await session.get(PlatformUser, user.id)
+            stored.role = "superadmin"
+        settings.superadmin_accounts = []
+        await ensure_superadmin_bootstrap(sessions, settings)
+        async with sessions.begin() as session:
+            stored = await session.get(PlatformUser, user.id)
+            stored.suspended_at = datetime.now(UTC)
+        with pytest.raises(RuntimeError, match="superadmin"):
+            await ensure_superadmin_bootstrap(sessions, settings)
+    finally:
+        async with sessions.begin() as session:
+            await session.execute(delete(PlatformUser).where(PlatformUser.provider_uid == uid))
+        await engine.dispose()
+
+
+async def test_production_login_shares_cookies_across_ports(monkeypatch, isolated_database_url):
+    profile = ProviderProfile("github", uuid_lib.uuid4().hex, "tester", "Tester", None, None)
+    settings = _production_settings(
+        database_url=isolated_database_url,
+        oauth_redirect_base="https://app.example.com:8443",
+        superadmin_accounts=[f"github:{profile.uid}"],
     )
-    assert (
-        superadmin_bootstrap_error(
-            environment="production",
-            superadmin_accounts=["github:1"],
-            valid_superadmin_count=0,
-        )
-        is None
-    )
-    assert (
-        superadmin_bootstrap_error(
-            environment="development", superadmin_accounts=[], valid_superadmin_count=0
-        )
-        is None
-    )
+
+    async def fetch_profile(self, code):
+        assert code == "fixture-code"
+        return profile
+
+    monkeypatch.setattr(GitHubProvider, "fetch_profile", fetch_profile)
+    app = create_app(settings)
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url=settings.frontend_origin
+        ) as client,
+    ):
+        login = await client.get("/api/autoeval/v1/auth/login/github")
+        assert login.status_code == 302
+        params = parse_qs(urlsplit(login.headers["location"]).query)
+        try:
+            callback = await client.get(
+                params["redirect_uri"][0],
+                params={"code": "fixture-code", "state": params["state"][0]},
+            )
+            assert callback.headers["location"] == settings.frontend_origin + "/#console"
+            user = await client.get("/api/autoeval/v1/auth/me")
+            assert user.json()["data"]["role"] == "superadmin"
+            assert (await client.post("/api/autoeval/v1/auth/logout")).status_code == 200
+            assert (await client.get("/api/autoeval/v1/auth/me")).status_code == 401
+        finally:
+            await _delete_user_by_uid(app.state.sessions, profile.uid)
 
 
-class _CountSessions:
-    """最小会话桩：只返回有效超管数量，并记录是否真的查了库。"""
-
-    def __init__(self, count: int):
-        self.count = count
-        self.calls = 0
-
-    def __call__(self):
-        return self
-
-    async def __aenter__(self):
-        self.calls += 1
-        return self
-
-    async def __aexit__(self, *exc_info):
-        return False
-
-    async def scalar(self, _statement):
-        return self.count
-
-
-async def test_ensure_superadmin_bootstrap_rejects_admin_only_first_deployment():
-    settings = _production_settings()
-    first_deployment = _CountSessions(0)
-    with pytest.raises(RuntimeError):
-        await ensure_superadmin_bootstrap(first_deployment, settings)
-    assert first_deployment.calls == 1
-
-    # 已有有效超管的升级部署允许启动，无需重复配置引导白名单
-    upgraded = _CountSessions(1)
-    await ensure_superadmin_bootstrap(upgraded, settings)
-
-    # 配置了超管白名单时直接放行，不查库
-    whitelisted = _production_settings(superadmin_accounts=["github:1"])
-    skipped = _CountSessions(0)
-    await ensure_superadmin_bootstrap(skipped, whitelisted)
-    assert skipped.calls == 0
-
-    # 非生产环境不执行该校验
-    development = _CountSessions(0)
-    await ensure_superadmin_bootstrap(development, _settings())
-    assert development.calls == 0
+async def test_diagnostic_routes_are_development_only():
+    production = create_app(_production_settings())
+    test_app = create_app(_settings(environment="test"))
+    routes = {
+        p for p in test_app.openapi()["paths"] if p.startswith("/api/autoeval/v1/diagnostics/runs")
+    }
+    assert routes
+    assert routes.isdisjoint(production.openapi()["paths"])
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=production), base_url="https://app.example.com"
+    ) as client:
+        response = await client.post("/api/autoeval/v1/diagnostics/runs", json={})
+        assert response.status_code == 404
 
 
 def test_github_authorize_url():
@@ -479,12 +485,11 @@ async def test_logout_returns_error_when_revocation_fails():
     assert "ae_session" not in (response.headers.get("set-cookie") or "")
 
 
-@pytest.mark.skipif(os.getenv("AE_INFRA_TEST") != "1", reason="Requires real PostgreSQL")
-async def test_logout_revokes_old_session_live():
+async def test_logout_revokes_old_session_live(isolated_database_url):
     settings = _settings(
         auth_mode="oauth",
         oauth_enabled_providers=[],
-        database_url="postgresql+asyncpg://autoeval:autoeval-dev-pw@127.0.0.1:5432/autoeval",
+        database_url=isolated_database_url,
     )
     engine, sessions = create_database(settings)
     user = None
@@ -554,8 +559,7 @@ class _FakeProviderFlow:
         return self.profile
 
 
-@pytest.mark.skipif(os.getenv("AE_INFRA_TEST") != "1", reason="Requires real PostgreSQL")
-async def test_admin_whitelist_only_bootstraps_at_creation(monkeypatch):
+async def test_admin_whitelist_only_bootstraps_at_creation(monkeypatch, isolated_database_url):
     profile = ProviderProfile(
         provider="github",
         uid=f"uid-{uuid_lib.uuid4().hex[:12]}",
@@ -569,7 +573,7 @@ async def test_admin_whitelist_only_bootstraps_at_creation(monkeypatch):
         oauth_enabled_providers=["github"],
         frontend_origin="http://localhost:5173",
         admin_accounts=[f"github:{profile.uid}"],
-        database_url="postgresql+asyncpg://autoeval:autoeval-dev-pw@127.0.0.1:5432/autoeval",
+        database_url=isolated_database_url,
     )
     monkeypatch.setattr(
         "autoeval.identity.routes.available_providers",
@@ -645,12 +649,11 @@ async def test_admin_whitelist_only_bootstraps_at_creation(monkeypatch):
         await engine.dispose()
 
 
-@pytest.mark.skipif(os.getenv("AE_INFRA_TEST") != "1", reason="Requires real PostgreSQL")
-async def test_role_guards_on_business_apis_live():
+async def test_role_guards_on_business_apis_live(isolated_database_url):
     settings = _settings(
         auth_mode="oauth",
         oauth_enabled_providers=[],
-        database_url="postgresql+asyncpg://autoeval:autoeval-dev-pw@127.0.0.1:5432/autoeval",
+        database_url=isolated_database_url,
     )
     app = _make_app(settings)
     engine, sessions = create_database(settings)
@@ -712,15 +715,12 @@ async def test_role_guards_on_business_apis_live():
         await engine.dispose()
 
 
-LIVE_DB = "postgresql+asyncpg://autoeval:autoeval-dev-pw@127.0.0.1:5432/autoeval"
-
-
-def _oauth_app(monkeypatch, *, providers: dict[str, ProviderProfile]):
+def _oauth_app(monkeypatch, isolated_database_url, *, providers: dict[str, ProviderProfile]):
     settings = _settings(
         auth_mode="oauth",
         oauth_enabled_providers=list(providers),
         frontend_origin="http://localhost:5173",
-        database_url=LIVE_DB,
+        database_url=isolated_database_url,
     )
     monkeypatch.setattr(
         "autoeval.identity.routes.available_providers",
@@ -755,8 +755,7 @@ async def _delete_user_by_uid(sessions, provider_uid: str):
         await session.commit()
 
 
-@pytest.mark.skipif(os.getenv("AE_INFRA_TEST") != "1", reason="Requires real PostgreSQL")
-async def test_admin_whitelist_requires_stable_provider_uid(monkeypatch):
+async def test_admin_whitelist_requires_stable_provider_uid(monkeypatch, isolated_database_url):
     # 白名单按 provider:provider_uid 匹配：登录名格式不再命中
     login_shaped = ProviderProfile(
         provider="github",
@@ -766,7 +765,7 @@ async def test_admin_whitelist_requires_stable_provider_uid(monkeypatch):
         email=None,
         avatar_url=None,
     )
-    app = _oauth_app(monkeypatch, providers={"github": login_shaped})
+    app = _oauth_app(monkeypatch, isolated_database_url, providers={"github": login_shaped})
     app.state.settings.admin_accounts = ["github:tester-login"]
     engine, sessions = create_database(app.state.settings)
     token = uuid_lib.uuid4().hex
@@ -802,7 +801,7 @@ async def test_admin_whitelist_requires_stable_provider_uid(monkeypatch):
             email=None,
             avatar_url=None,
         )
-        app2 = _oauth_app(monkeypatch, providers={"gitcode": uid_shaped})
+        app2 = _oauth_app(monkeypatch, isolated_database_url, providers={"gitcode": uid_shaped})
         app2.state.settings.admin_accounts = [f"gitcode:{uid_shaped.uid}"]
         engine2, sessions2 = create_database(app2.state.settings)
         token2 = uuid_lib.uuid4().hex
@@ -843,8 +842,7 @@ async def test_admin_whitelist_requires_stable_provider_uid(monkeypatch):
         await engine.dispose()
 
 
-@pytest.mark.skipif(os.getenv("AE_INFRA_TEST") != "1", reason="Requires real PostgreSQL")
-async def test_superadmin_whitelist_bootstraps_superadmin(monkeypatch):
+async def test_superadmin_whitelist_bootstraps_superadmin(monkeypatch, isolated_database_url):
     # AE_SUPERADMIN_ACCOUNTS 命中的账号首次登录即超管（优先于管理员白名单）
     profile = ProviderProfile(
         provider="gitcode",
@@ -854,7 +852,7 @@ async def test_superadmin_whitelist_bootstraps_superadmin(monkeypatch):
         email=None,
         avatar_url=None,
     )
-    app = _oauth_app(monkeypatch, providers={"gitcode": profile})
+    app = _oauth_app(monkeypatch, isolated_database_url, providers={"gitcode": profile})
     engine, sessions = create_database(app.state.settings)
     app.state.settings.superadmin_accounts = [f"gitcode:{profile.uid}"]
     app.state.settings.admin_accounts = [f"gitcode:{profile.uid}"]
@@ -884,8 +882,7 @@ async def test_superadmin_whitelist_bootstraps_superadmin(monkeypatch):
         await engine.dispose()
 
 
-@pytest.mark.skipif(os.getenv("AE_INFRA_TEST") != "1", reason="Requires real PostgreSQL")
-async def test_oauth_state_expired_never_creates_session(monkeypatch):
+async def test_oauth_state_expired_never_creates_session(monkeypatch, isolated_database_url):
     profile = ProviderProfile(
         provider="github",
         uid=f"uid-{uuid_lib.uuid4().hex[:12]}",
@@ -894,7 +891,7 @@ async def test_oauth_state_expired_never_creates_session(monkeypatch):
         email=None,
         avatar_url=None,
     )
-    app = _oauth_app(monkeypatch, providers={"github": profile})
+    app = _oauth_app(monkeypatch, isolated_database_url, providers={"github": profile})
     engine, sessions = create_database(app.state.settings)
     token = uuid_lib.uuid4().hex
     await _seed_state(sessions, token, "github", expires_in=-1)
@@ -923,8 +920,7 @@ async def test_oauth_state_expired_never_creates_session(monkeypatch):
         await engine.dispose()
 
 
-@pytest.mark.skipif(os.getenv("AE_INFRA_TEST") != "1", reason="Requires real PostgreSQL")
-async def test_oauth_state_cannot_be_reused(monkeypatch):
+async def test_oauth_state_cannot_be_reused(monkeypatch, isolated_database_url):
     profile = ProviderProfile(
         provider="github",
         uid=f"uid-{uuid_lib.uuid4().hex[:12]}",
@@ -933,7 +929,7 @@ async def test_oauth_state_cannot_be_reused(monkeypatch):
         email=None,
         avatar_url=None,
     )
-    app = _oauth_app(monkeypatch, providers={"github": profile})
+    app = _oauth_app(monkeypatch, isolated_database_url, providers={"github": profile})
     engine, sessions = create_database(app.state.settings)
     token = uuid_lib.uuid4().hex
     await _seed_state(sessions, token, "github")
@@ -983,8 +979,7 @@ async def test_oauth_state_cannot_be_reused(monkeypatch):
         await engine.dispose()
 
 
-@pytest.mark.skipif(os.getenv("AE_INFRA_TEST") != "1", reason="Requires real PostgreSQL")
-async def test_oauth_state_bound_to_requested_provider(monkeypatch):
+async def test_oauth_state_bound_to_requested_provider(monkeypatch, isolated_database_url):
     # state 是给 github 签发的，回调却在 gitcode 上使用：平台不匹配必须拒绝
     profile = ProviderProfile(
         provider="gitcode",
@@ -994,7 +989,9 @@ async def test_oauth_state_bound_to_requested_provider(monkeypatch):
         email=None,
         avatar_url=None,
     )
-    app = _oauth_app(monkeypatch, providers={"github": profile, "gitcode": profile})
+    app = _oauth_app(
+        monkeypatch, isolated_database_url, providers={"github": profile, "gitcode": profile}
+    )
     engine, sessions = create_database(app.state.settings)
     token = uuid_lib.uuid4().hex
     await _seed_state(sessions, token, "github")
@@ -1015,8 +1012,7 @@ async def test_oauth_state_bound_to_requested_provider(monkeypatch):
         await engine.dispose()
 
 
-@pytest.mark.skipif(os.getenv("AE_INFRA_TEST") != "1", reason="Requires real PostgreSQL")
-async def test_gitcode_successful_login_creates_session(monkeypatch):
+async def test_gitcode_successful_login_creates_session(monkeypatch, isolated_database_url):
     # 评审验收：两个平台分别验证成功登录（GitHub 由 whitelist 用例覆盖）
     profile = ProviderProfile(
         provider="gitcode",
@@ -1026,7 +1022,7 @@ async def test_gitcode_successful_login_creates_session(monkeypatch):
         email=None,
         avatar_url=None,
     )
-    app = _oauth_app(monkeypatch, providers={"gitcode": profile})
+    app = _oauth_app(monkeypatch, isolated_database_url, providers={"gitcode": profile})
     engine, sessions = create_database(app.state.settings)
     token = uuid_lib.uuid4().hex
     await _seed_state(sessions, token, "gitcode")
@@ -1063,9 +1059,10 @@ async def test_gitcode_successful_login_creates_session(monkeypatch):
         await engine.dispose()
 
 
-@pytest.mark.skipif(os.getenv("AE_INFRA_TEST") != "1", reason="Requires real PostgreSQL")
-async def test_me_reports_session_invalid_for_stale_cookie():
-    settings = _settings(auth_mode="oauth", oauth_enabled_providers=[], database_url=LIVE_DB)
+async def test_me_reports_session_invalid_for_stale_cookie(isolated_database_url):
+    settings = _settings(
+        auth_mode="oauth", oauth_enabled_providers=[], database_url=isolated_database_url
+    )
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=_make_app(settings)),
         base_url="http://test",

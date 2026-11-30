@@ -27,6 +27,8 @@ docker run --rm --network none -e LITELLM_LOCAL_MODEL_COST_MAP=True \
 
 ## 平台派发配置
 
+需要修复模型响应头 15 秒超时的节点，先准备本页的固定执行镜像，再按 [Harbor egress 超时部署说明](../harbor-egress/README.md)构建派生 runner 并安装对应 sidecar。
+
 使用平台派发任务时，请同步更新携带 `autoeval_runtime/planning_runtime.py` 的执行 Worker。Worker 向 SSH 执行环境传送该运行时代码。对标准 DeepSWE v1.1 的内置 Mini-SWE 和显式 API Base，运行时会在调用适配器前将裸模型名转换成 `openai/<服务模型名>`，并为作业和 Agent 设置 `LITELLM_LOCAL_MODEL_COST_MAP=True`。配置快照仍保留登记的服务模型名。下一次新作业的 Harbor Job Config 应能直接看到带前缀的 `model_name`。已启动的作业继续使用其启动时的配置。
 
 ## 从源码重建与验证

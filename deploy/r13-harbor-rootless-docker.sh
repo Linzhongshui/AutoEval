@@ -3,7 +3,7 @@ set -eu
 
 helper="$(dirname "$0")/autoeval-rootless-docker"
 probe=autoeval/harbor-kernel-probe:alpine-3.23.4
-sidecar=harbor-prebuilt:harbor-docker-egress-control-sidecar--b67f71411fe7d8f5
+sidecar=autoeval/harbor-egress:timeouts-v1-amd64
 
 if [ "$#" -ne 2 ]; then
     exit 2
@@ -26,7 +26,7 @@ seed_image() {
 
 if ! (set -e
     seed_image "$probe" sha256:3cb067eab609612d81b4d82ff8ad71d73482bb3059a87b642d7e14f0ed659cde || exit 1
-    seed_image "$sidecar" sha256:68ad0b68479ee4857f60e2998046a3aa59eaf8db3a57f90ce7f5bd0a6f7aeab6 || exit 1
+    seed_image "$sidecar" sha256:4cf657021dad432abf9d8914b1dc52fc97f3b1c1a18b9044f7512e47110b422d || exit 1
 ); then
     "$helper" remove "$2" >&2
     exit 1

@@ -21,8 +21,10 @@ from autoeval.infrastructure.audit import record_audit
 from autoeval.infrastructure.config import Settings
 from autoeval.infrastructure.platform_config import (
     MANAGED_KEYS,
+    apply_config_values,
     effective_value,
-    save_config_values,
+    persist_config_values,
+    validate_config_updates,
 )
 
 logger = logging.getLogger("autoeval.admin")
@@ -216,14 +218,23 @@ async def update_user(
     return {"data": _user_view(target), "request_id": request.state.request_id}
 
 
-@router.get("/config")
-async def get_config(request: Request, principal: Principal = ADMIN_GUARD):
-    settings: Settings = request.app.state.settings
+def _config_view(settings: Settings) -> dict:
+    """GET/PUT 共用同一配置视图：托管键 + 预算执行文件路径。
+
+    前端在保存后用 PUT 响应整体替换视图，缺少任一字段都会把已有状态
+    显示成“未配置”，因此两个端点必须返回完全相同的字段集合。
+    """
     data = {key: effective_value(settings, key) for key in MANAGED_KEYS}
     data["billing_execution_config"] = (
         str(settings.billing_execution_config) if settings.billing_execution_config else None
     )
-    return {"data": data, "request_id": request.state.request_id}
+    return data
+
+
+@router.get("/config")
+async def get_config(request: Request, principal: Principal = ADMIN_GUARD):
+    settings: Settings = request.app.state.settings
+    return {"data": _config_view(settings), "request_id": request.state.request_id}
 
 
 class ConfigUpdate(BaseModel):
@@ -239,18 +250,15 @@ async def update_config(
     settings: Settings = request.app.state.settings
     if not body.updates:
         raise HTTPException(422, "没有需要更新的配置")
-    actor = _actor(principal)
     try:
-        applied = await save_config_values(
-            request.app.state.sessions, settings, body.updates, actor
-        )
+        converted = validate_config_updates(body.updates)
     except (TypeError, ValueError) as exc:
         raise HTTPException(422, str(exc)) from exc
-    except SQLAlchemyError as exc:
-        logger.exception("save platform_config failed")
-        raise HTTPException(503, "配置保存失败，请重试") from exc
     try:
+        # 配置写入与审计记录在同一事务提交：审计失败则配置一并回滚，
+        # 预算等关键变更不会出现"已生效但不可追溯"的状态
         async with request.app.state.sessions() as session:
+            applied = await persist_config_values(session, converted, _actor(principal))
             _audit(
                 request,
                 session,
@@ -261,10 +269,9 @@ async def update_config(
                 details={"updates": applied},
             )
             await session.commit()
-    except SQLAlchemyError:
-        # 配置已保存并生效；审计落库失败不影响管理操作结果，但必须记录日志
-        logger.exception("audit config.update failed")
-    return {
-        "data": {key: effective_value(settings, key) for key in MANAGED_KEYS},
-        "request_id": request.state.request_id,
-    }
+    except SQLAlchemyError as exc:
+        logger.exception("save platform_config failed")
+        raise HTTPException(503, "配置保存失败，请重试") from exc
+    # 事务提交成功后才应用到运行时设置
+    apply_config_values(settings, converted)
+    return {"data": _config_view(settings), "request_id": request.state.request_id}

@@ -1,3 +1,4 @@
+import urllib.parse
 import uuid
 from functools import lru_cache
 from pathlib import Path
@@ -84,17 +85,20 @@ class Settings(BaseSettings):
             raise ValueError(
                 "Production requires OAuth identity; AE_AUTH_MODE=local is development only"
             )
+        enabled = set(self.oauth_enabled_providers)
         providers_ready = (
-            self.github_client_id.get_secret_value()
+            "github" in enabled
+            and self.github_client_id.get_secret_value()
             and self.github_client_secret.get_secret_value()
         ) or (
-            self.gitcode_client_id.get_secret_value()
+            "gitcode" in enabled
+            and self.gitcode_client_id.get_secret_value()
             and self.gitcode_client_secret.get_secret_value()
         )
         if not providers_ready:
             raise ValueError(
-                "Production OAuth requires at least one fully configured provider "
-                "(GitHub or GitCode application credentials)"
+                "Production OAuth requires at least one fully configured enabled provider "
+                "(matching credentials for a provider listed in AE_OAUTH_ENABLED_PROVIDERS)"
             )
         if not (self.superadmin_accounts or self.admin_accounts):
             raise ValueError(
@@ -102,11 +106,21 @@ class Settings(BaseSettings):
                 "(AE_SUPERADMIN_ACCOUNTS or AE_ADMIN_ACCOUNTS with provider:provider_uid), "
                 "otherwise the platform could end up with no privileged account"
             )
-        loopback = ("http://localhost", "http://127.0.0.1")
-        if self.oauth_redirect_base.startswith(loopback) or self.frontend_origin.startswith(
-            loopback
+        # 生产环境的 state/会话 Cookie 带 Secure 标记，只有 HTTPS 才能携带；
+        # 同时拒绝回环地址（本机调试配置误带进生产会导致登录回调失败）。
+        loopback_hosts = {"localhost", "127.0.0.1", "::1"}
+        for label, value in (
+            ("frontend origin", self.frontend_origin),
+            ("OAuth redirect base", self.oauth_redirect_base),
         ):
-            raise ValueError("Production requires a public frontend origin and OAuth redirect base")
+            parsed = urllib.parse.urlsplit(value)
+            if parsed.scheme != "https":
+                raise ValueError(
+                    f"Production requires an HTTPS {label}: "
+                    "secure session cookies are not sent over plain HTTP"
+                )
+            if (parsed.hostname or "").lower() in loopback_hosts:
+                raise ValueError(f"Production requires a public {label}")
         return self
 
 

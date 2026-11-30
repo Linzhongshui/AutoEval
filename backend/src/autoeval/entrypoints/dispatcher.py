@@ -23,6 +23,7 @@ from autoeval.evaluation.workflows import (
 from autoeval.infrastructure.config import get_settings
 from autoeval.infrastructure.db import create_database
 from autoeval.infrastructure.models import Outbox
+from autoeval.infrastructure.platform_config import load_config_overlay
 
 log = logging.getLogger(__name__)
 
@@ -121,6 +122,9 @@ async def deliver_once(sessions, client, *, run_id=None) -> bool:
 async def serve():
     settings = get_settings()
     engine, sessions = create_database(settings)
+    # 与 API 一致：启动时叠加管理员保存的平台配置（预算开关、Langfuse 链接等），
+    # 后台进程只从环境读取默认值会与页面展示的配置不一致
+    await load_config_overlay(sessions, settings)
     try:
         client = await Client.connect(
             settings.temporal_address, namespace=settings.temporal_namespace

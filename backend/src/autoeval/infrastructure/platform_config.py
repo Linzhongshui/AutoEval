@@ -72,8 +72,12 @@ def effective_value(settings: Settings, key: str) -> Any:
     return getattr(settings, key)
 
 
-async def load_config_overlay(sessions, settings: Settings) -> None:
+async def load_config_overlay(sessions, settings: Settings) -> bool:
     """Restore stored values onto settings at startup; failures keep defaults.
+
+    返回是否成功完成一次加载：``False`` 表示本次未取得有效配置，调用方应
+    安排重试，并在成功前对依赖配置判断的操作采取保守策略（如预算入口
+    失败关闭），避免库中已开启的预算管控按默认值 False 执行。
 
     数据库不可达或驱动抛任意异常（asyncpg 连接失败为 OSError/TimeoutError，
     不一定是 SQLAlchemyError）都不允许拖垮应用启动。
@@ -83,39 +87,49 @@ async def load_config_overlay(sessions, settings: Settings) -> None:
             rows = (await session.scalars(select(PlatformConfig))).all()
     except Exception:  # 启动覆盖尽力而为：任何失败都回退默认值，不拖垮应用启动
         logger.warning("load platform_config failed; runtime defaults kept", exc_info=True)
-        return
+        return False
     for row in rows:
         payload = row.value.get("value") if isinstance(row.value, dict) else None
         try:
             apply_value(settings, row.key, payload)
         except (TypeError, ValueError):
             logger.warning("ignore invalid stored config key=%s", row.key, exc_info=True)
+    return True
 
 
-async def save_config_values(sessions, settings: Settings, updates: dict, actor: str) -> dict:
-    """Validate, persist and apply updates; returns the JSON-safe applied values.
+def validate_config_updates(updates: dict) -> dict[str, Any]:
+    """校验并转换待保存的平台配置，返回 JSON 安全的转换值。
 
-    校验与转换在写库前完成，提交成功后才把新值应用到运行中的 ``Settings``：
-    任一键校验失败（422）或提交失败（503）时，内存与存储都不会部分生效。
+    TypeError/ValueError 在写库前抛出，保证校验失败时内存与存储都不变。
     """
     converted: dict[str, Any] = {}
     for key, raw in updates.items():
         if key not in MANAGED_KEYS:
             raise ValueError(f"未知配置项: {key}")
-        converted[key] = MANAGED_KEYS[key](raw)  # raises TypeError/ValueError before any write
+        converted[key] = MANAGED_KEYS[key](raw)
+    return converted
+
+
+async def persist_config_values(session, converted: dict[str, Any], actor: str) -> dict[str, Any]:
+    """把已转换的配置写入当前事务；不提交，由调用方与审计记录同事务提交。"""
     applied: dict[str, Any] = {}
-    async with sessions() as session:
-        for key, value in converted.items():
-            stored = (
-                await session.execute(select(PlatformConfig).where(PlatformConfig.key == key))
-            ).scalar_one_or_none()
-            if stored is None:
-                session.add(PlatformConfig(key=key, value={"value": value}, updated_by=actor))
-            else:
-                stored.value = {"value": value}
-                stored.updated_by = actor
-            applied[key] = value
-        await session.commit()
+    for key, value in converted.items():
+        stored = (
+            await session.execute(select(PlatformConfig).where(PlatformConfig.key == key))
+        ).scalar_one_or_none()
+        if stored is None:
+            session.add(PlatformConfig(key=key, value={"value": value}, updated_by=actor))
+        else:
+            stored.value = {"value": value}
+            stored.updated_by = actor
+        applied[key] = value
+    return applied
+
+
+def apply_config_values(settings: Settings, converted: dict[str, Any]) -> None:
+    """事务提交成功后把新值应用到运行中的 Settings。
+
+    与写库分离：任何一步失败都不会出现"内存已生效但存储未提交"的中间态。
+    """
     for key, value in converted.items():
         setattr(settings, key, value)
-    return applied

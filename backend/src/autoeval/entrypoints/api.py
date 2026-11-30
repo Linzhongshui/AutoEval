@@ -50,6 +50,7 @@ from autoeval.resources.targets import router as targets_router
 request_log = logging.getLogger("autoeval.request")
 
 IDENTITY_CLEANUP_INTERVAL_SECONDS = 3600
+CONFIG_OVERLAY_RETRY_SECONDS = 5
 
 
 async def _identity_cleanup_loop(app: FastAPI) -> None:
@@ -59,6 +60,15 @@ async def _identity_cleanup_loop(app: FastAPI) -> None:
         await cleanup_expired_identity_rows(app.state.sessions)
 
 
+async def _config_overlay_retry(app: FastAPI) -> None:
+    """数据库暂不可达时周期重试加载管理员保存的平台配置；成功后结束。"""
+    while True:
+        await asyncio.sleep(CONFIG_OVERLAY_RETRY_SECONDS)
+        if await load_config_overlay(app.state.sessions, app.state.settings):
+            app.state.platform_config_ready = True
+            return
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or get_settings()
 
@@ -66,8 +76,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def lifespan(app):
         app.state.settings = settings
         app.state.engine, app.state.sessions = create_database(settings)
-        # 管理员保存的平台配置在启动时叠加到运行时设置（预算开关、归档清单、Langfuse 链接）
-        await load_config_overlay(app.state.sessions, settings)
+        # 管理员保存的平台配置在启动时叠加到运行时设置（预算开关、归档清单、Langfuse 链接）。
+        # 加载失败时预算相关入口保持失败关闭，由后台任务周期重试，成功后自动恢复。
+        app.state.platform_config_ready = await load_config_overlay(app.state.sessions, settings)
+        config_task = None
+        if not app.state.platform_config_ready:
+            config_task = asyncio.create_task(_config_overlay_retry(app))
         # 过期登录 state 与会话行：启动即清理一次，此后每小时一轮
         await cleanup_expired_identity_rows(app.state.sessions)
         cleanup_task = asyncio.create_task(_identity_cleanup_loop(app))
@@ -77,6 +91,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             cleanup_task.cancel()
             with suppress(asyncio.CancelledError):
                 await cleanup_task
+            if config_task is not None:
+                config_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await config_task
         await app.state.engine.dispose()
 
     app = FastAPI(title="AutoEval Backend", version="0.1.0", lifespan=lifespan)
@@ -116,23 +134,28 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.middleware("http")
     async def budget_entrypoints(request: Request, call_next):
-        if (
-            settings.enforce_task_budget
-            and settings.billing_execution_config
-            and request.method == "POST"
-            and request.url.path.rstrip("/")
-            in {
-                "/api/autoeval/v1/runs",
-                "/api/autoeval/v1/aisbench-monitored/runs",
-                "/api/autoeval/v1/planning/probes",
-            }
-        ):
-            return JSONResponse(
-                {
-                    "detail": "Active budget requires the unified evaluation-tasks flow; direct execution and paid probes are disabled"
-                },
-                status_code=409,
-            )
+        if request.method == "POST" and request.url.path.rstrip("/") in {
+            "/api/autoeval/v1/runs",
+            "/api/autoeval/v1/aisbench-monitored/runs",
+            "/api/autoeval/v1/planning/probes",
+        }:
+            if not getattr(request.app.state, "platform_config_ready", True):
+                # 平台配置尚未加载完成：预算开关的真实值未知，
+                # 依赖预算判断的执行入口一律失败关闭，直到后台重试加载成功
+                return JSONResponse(
+                    {
+                        "detail": "Platform configuration is not loaded yet; "
+                        "budget-dependent entrypoints are temporarily disabled"
+                    },
+                    status_code=503,
+                )
+            if settings.enforce_task_budget and settings.billing_execution_config:
+                return JSONResponse(
+                    {
+                        "detail": "Active budget requires the unified evaluation-tasks flow; direct execution and paid probes are disabled"
+                    },
+                    status_code=409,
+                )
         return await call_next(request)
 
     @app.middleware("http")

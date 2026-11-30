@@ -13,25 +13,25 @@ Harbor 停止 trial 时，从当前 sidecar 最近 4096 行日志中按连接 ID
 
 ## 准备镜像
 
-在仓库根目录执行，使用本地 Docker Buildx、Python 3 和[清单](./release.json)中的基础 sidecar。该基础镜像在[原离线包清单](../../deliverables/autoeval-runtime-images-20261124/manifest.json)中有登记。现场曾使用的 `b1e6760734a9e6f6` 标签与构建基础不同。请按完整 ID 核对。
+在仓库根目录执行，使用本地 Docker Buildx、Python 3 和[清单](./release.json)中的基础 sidecar。该基础镜像在[原离线包清单](../../../../deliverables/autoeval-runtime-images-20261124/manifest.json)中有登记。现场曾使用的 `b1e6760734a9e6f6` 标签与构建基础不同。请按完整 ID 核对。
 
 ```sh
-python3 deploy/harbor-egress/build_sidecar.py
+python3 deploy/executors/harbor/egress/build_sidecar.py
 docker save -o harbor-egress-timeouts-v1-amd64.tar autoeval/harbor-egress:timeouts-v1-amd64
 ```
 
 脚本先检查基础镜像 ID，再校验构建结果并赋予新标签。跨网部署可将归档传入目标节点，执行 `docker load -i harbor-egress-timeouts-v1-amd64.tar`。平台预置 helper 会按完整 ID 校验目标节点上的镜像。
 
-DeepSWE e968d1b 执行模板使用 [issue 38 的固定基础镜像](../deepswe-e968d1b/release.json)。核对基础镜像后构建派生 runner，并记录本次构建的完整 ID。
+DeepSWE e968d1b 执行模板使用 [issue 38 的固定基础镜像](../../deepswe/e968d1b/release.json)。核对基础镜像后构建派生 runner，并记录本次构建的完整 ID。
 
 ```sh
 test "$(docker image inspect -f '{{.Id}}' autoeval/deepswe:offline-e968d1b-issue38-v1)" = sha256:31bd3acc6fdb13a9893b7570a511e4bdc9e4b6aed66a1dc674c1113cf72b0d17
-docker build --network none --pull=false -f deploy/harbor-egress/Dockerfile.runner \
-  -t autoeval/deepswe:offline-e968d1b-egress-v1 deploy/harbor-egress
+docker build --network none --pull=false -f deploy/executors/harbor/egress/Dockerfile.runner \
+  -t autoeval/deepswe:offline-e968d1b-egress-v1 deploy/executors/harbor/egress
 docker image inspect -f '{{.Id}}' autoeval/deepswe:offline-e968d1b-egress-v1
 ```
 
-使用 f59cb89 源码的 R13 模板按 [R13 发布与回滚](../../docs/deepswe-task-deployment.md#r13-发布与回滚)构建。两条路径都会修补 runner 实际导入的 Harbor 与 Compose 文件。新 runner 按完整 ID 启动预置 sidecar。
+使用 f59cb89 源码的 R13 模板按 [R13 发布与回滚](../../../../docs/deepswe-task-deployment.md#r13-发布与回滚)构建。两条路径都会修补 runner 实际导入的 Harbor 与 Compose 文件。新 runner 按完整 ID 启动预置 sidecar。
 
 ## 切换与回退
 
@@ -45,7 +45,7 @@ docker image inspect -f '{{.Id}}' autoeval/deepswe:offline-e968d1b-egress-v1
 
 ```sh
 docker run --rm --network none -v /var/run/docker.sock:/var/run/docker.sock \
-  -v "$PWD/deploy/harbor-egress/verify.py:/tmp/verify.py:ro" --entrypoint python \
+  -v "$PWD/deploy/executors/harbor/egress/verify.py:/tmp/verify.py:ro" --entrypoint python \
   autoeval/deepswe:offline-e968d1b-egress-v1 /tmp/verify.py
 ```
 

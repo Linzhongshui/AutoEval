@@ -23,7 +23,7 @@
 
 ```powershell
 docker volume create autoeval-evidence-persistent
-docker compose --env-file backend/.env -f deploy/compose.storage-durable.yaml up -d
+docker compose --env-file backend/.env -f deploy/local/compose.storage-durable.yaml up -d
 ```
 
 主机backend/.env设置AE_S3_ENDPOINT=http://127.0.0.1:9002。该文件被忽略；修改后重启API与Worker。持久卷为外部卷，禁止删除卷；容器可重建。旧基础Compose的storage仍为Moto，只用于协议测试，不应再用于业务证据。上述独立存储端口是主机路径，不能直接当作API容器内部地址。
@@ -57,7 +57,7 @@ uv run python -m autoeval.repair_gpqa_evidence --csv <缓存CSV路径> --source 
 
 ## SSH与业务进程
 
-deploy/ssh-sim.Dockerfile以sshd作为前台主进程，setup_ssh_sim.py检测已有监听，避免重复启动守护进程。当前本机恢复镜像autoeval-ssh-sim-recovery:20261111保留该模拟实例的身份和文件，仅供该实例本机恢复；包含其主机私钥，不发布、不用作通用镜像。
+deploy/fixtures/ssh-sim/ssh-sim.Dockerfile以sshd作为前台主进程，setup_ssh_sim.py检测已有监听，避免重复启动守护进程。当前本机恢复镜像autoeval-ssh-sim-recovery:20261111保留该模拟实例的身份和文件，仅供该实例本机恢复；包含其主机私钥，不发布、不用作通用镜像。
 
 API之外分别启动autoeval.dispatcher、autoeval.entrypoints.worker workflow、autoeval.entrypoints.worker io、autoeval.entrypoints.worker gpqa和autoeval.reconciler。启动前核对未确认的真实运行，不通过重提或删除占用解决未知状态。分析Worker仅在目标、资源和预算明确时开启。
 

@@ -10,7 +10,7 @@ import pytest
 async def test_budget_counts_actual_transport_attempts_and_excludes_keys(tmp_path):
     spec = importlib.util.spec_from_file_location(
         "acceptance_guard",
-        Path(__file__).parents[2] / "deploy/langfuse/automationbench_budget_guard.py",
+        Path(__file__).parents[2] / "deploy/langfuse/acceptance/automationbench_budget_guard.py",
     )
     guard = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(guard)

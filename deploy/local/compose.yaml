@@ -1,8 +1,8 @@
 name: autoeval-demo
 x-backend: &backend
   build:
-    context: ..
-    dockerfile: deploy/backend.Dockerfile
+    context: ../..
+    dockerfile: deploy/local/backend.Dockerfile
   environment: &environment
     AE_DATABASE_URL: postgresql+asyncpg://autoeval:${AE_DB_PASSWORD:?Set AE_DB_PASSWORD}@postgres:5432/autoeval
     AE_TEMPORAL_ADDRESS: temporal:7233

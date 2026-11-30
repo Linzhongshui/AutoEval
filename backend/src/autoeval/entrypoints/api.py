@@ -26,7 +26,7 @@ from autoeval.evaluation.fixture_pipeline import router as fixture_pipeline_rout
 from autoeval.evaluation.monitored_execution import router as monitored_router
 from autoeval.evaluation.runs import router as runs_router
 from autoeval.evaluation.task_monitor import router as task_monitor_router
-from autoeval.identity import cleanup_expired_identity_rows
+from autoeval.identity import cleanup_expired_identity_rows, ensure_superadmin_bootstrap
 from autoeval.identity import router as identity_router
 from autoeval.identity.admin import router as admin_router
 from autoeval.identity.guards import require_admin, require_user
@@ -76,6 +76,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def lifespan(app):
         app.state.settings = settings
         app.state.engine, app.state.sessions = create_database(settings)
+        # 生产首次部署：库内无有效超管且未配置超管白名单时拒绝启动。
+        # 仅配置 AE_ADMIN_ACCOUNTS 无法产生首位超管（管理员无权授予角色）。
+        await ensure_superadmin_bootstrap(app.state.sessions, settings)
         # 管理员保存的平台配置在启动时叠加到运行时设置（预算开关、归档清单、Langfuse 链接）。
         # 加载失败时预算相关入口保持失败关闭，由后台任务周期重试，成功后自动恢复。
         app.state.platform_config_ready = await load_config_overlay(app.state.sessions, settings)
@@ -134,11 +137,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.middleware("http")
     async def budget_entrypoints(request: Request, call_next):
-        if request.method == "POST" and request.url.path.rstrip("/") in {
+        path = request.url.path.rstrip("/")
+        # 统一测评提交与直接执行/探测都依赖预算判断：配置未就绪时全部失败关闭。
+        budget_paths = {
             "/api/autoeval/v1/runs",
             "/api/autoeval/v1/aisbench-monitored/runs",
             "/api/autoeval/v1/planning/probes",
-        }:
+            "/api/autoeval/v1/evaluation-tasks",
+        }
+        if request.method == "POST" and path in budget_paths:
             if not getattr(request.app.state, "platform_config_ready", True):
                 # 平台配置尚未加载完成：预算开关的真实值未知，
                 # 依赖预算判断的执行入口一律失败关闭，直到后台重试加载成功
@@ -149,7 +156,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     },
                     status_code=503,
                 )
-            if settings.enforce_task_budget and settings.billing_execution_config:
+            # 统一测评提交是预算生效后的正式路径，只做就绪校验，不做 409 拦截
+            if path != "/api/autoeval/v1/evaluation-tasks" and (
+                settings.enforce_task_budget and settings.billing_execution_config
+            ):
                 return JSONResponse(
                     {
                         "detail": "Active budget requires the unified evaluation-tasks flow; direct execution and paid probes are disabled"

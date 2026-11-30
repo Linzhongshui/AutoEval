@@ -3,14 +3,63 @@
 import logging
 from datetime import UTC, datetime
 
-from sqlalchemy import delete
+from sqlalchemy import delete, func, select
 
-from autoeval.identity.models import OAuthState, UserSession
+from autoeval.identity.models import OAuthState, PlatformUser, UserSession
 from autoeval.identity.routes import router
 
 logger = logging.getLogger("autoeval.identity")
 
-__all__ = ["cleanup_expired_identity_rows", "router"]
+__all__ = [
+    "cleanup_expired_identity_rows",
+    "ensure_superadmin_bootstrap",
+    "router",
+    "superadmin_bootstrap_error",
+]
+
+
+def superadmin_bootstrap_error(
+    *, environment: str, superadmin_accounts: list[str], valid_superadmin_count: int
+) -> str | None:
+    """生产环境必须存在产生超管的路径：库内有效超管或超管引导白名单。
+
+    仅配置 AE_ADMIN_ACCOUNTS 的首次部署里，管理员没有授予角色的权限，
+    所有账号都无法在管理界面指定首位超管，因此在启动阶段失败关闭。
+    已有有效超管的升级部署不受影响。
+    """
+    if environment != "production":
+        return None
+    if superadmin_accounts or valid_superadmin_count:
+        return None
+    return (
+        "Production requires a superadmin bootstrap (AE_SUPERADMIN_ACCOUNTS) "
+        "or an existing valid superadmin; admin-only bootstrap cannot create "
+        "the first superadmin"
+    )
+
+
+async def ensure_superadmin_bootstrap(sessions, settings) -> None:
+    """生产启动校验：缺少任何超管来源时拒绝启动，避免部署成无超管的平台。"""
+    if settings.environment != "production" or settings.superadmin_accounts:
+        return
+    async with sessions() as session:
+        count = (
+            await session.scalar(
+                select(func.count())
+                .select_from(PlatformUser)
+                .where(
+                    PlatformUser.role == "superadmin",
+                    PlatformUser.suspended_at.is_(None),
+                )
+            )
+        ) or 0
+    message = superadmin_bootstrap_error(
+        environment=settings.environment,
+        superadmin_accounts=settings.superadmin_accounts,
+        valid_superadmin_count=count,
+    )
+    if message is not None:
+        raise RuntimeError(message)
 
 
 async def cleanup_expired_identity_rows(sessions) -> None:

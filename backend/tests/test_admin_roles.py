@@ -74,8 +74,11 @@ async def test_budget_entrypoints_fail_closed_until_config_ready(tmp_path):
     ) as client:
         blocked_runs = await client.post("/api/autoeval/v1/runs", json={})
         blocked_probes = await client.post("/api/autoeval/v1/planning/probes", json={})
+        # 统一测评提交同样依赖预算判断：配置未就绪时不得创建任务
+        blocked_tasks = await client.post("/api/autoeval/v1/evaluation-tasks", json={})
     assert blocked_runs.status_code == 503
     assert blocked_probes.status_code == 503
+    assert blocked_tasks.status_code == 503
     app.state.platform_config_ready = True
     settings.enforce_task_budget = True
     settings.billing_execution_config = tmp_path / "budget.json"
@@ -83,7 +86,10 @@ async def test_budget_entrypoints_fail_closed_until_config_ready(tmp_path):
         transport=httpx.ASGITransport(app=app), base_url="http://test"
     ) as client:
         active = await client.post("/api/autoeval/v1/runs", json={})
+        # 就绪后统一提交走正式预算路径：不被直接执行入口的 409 拦截
+        ready_tasks = await client.post("/api/autoeval/v1/evaluation-tasks", json={})
     assert active.status_code == 409
+    assert ready_tasks.status_code not in (409, 503)
 
 
 async def test_load_config_overlay_failure_returns_false():

@@ -69,10 +69,8 @@ async def resolve_principal(request: Request) -> Principal | None:
         # 视为本地免登录环境，避免守卫因缺失配置而干扰既有业务校验用例。
         return local_principal()
     if settings.auth_mode != "oauth":
-        # local 模式维持免登录开发流
-        return local_principal()
-    if settings.environment == "test":
-        # 测试环境不启用鉴权，既有用例聚焦业务行为本身
+        # local 模式维持免登录开发流；测试部署若显式选择 oauth，
+        # 同样要按会话解析身份，才能验证访客/普通用户/管理员的权限边界。
         return local_principal()
     raw = request.cookies.get(SESSION_COOKIE)
     if not raw:

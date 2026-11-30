@@ -15,7 +15,7 @@ def test_configuration_rejects_unknown_and_unbounded_parameters():
 
 
 def test_config_api_is_registered_and_validates_before_database():
-    with TestClient(create_app(Settings(environment="test"))) as client:
+    with TestClient(create_app(Settings(environment="test", auth_mode="local"))) as client:
         response = client.post("/api/autoeval/v1/test-configs", json={})
         assert response.status_code == 422
         assert response.json()["error"]["code"] == "VALIDATION_ERROR"

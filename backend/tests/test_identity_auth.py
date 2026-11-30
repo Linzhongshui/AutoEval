@@ -10,6 +10,7 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.exc import SQLAlchemyError
 
 from autoeval.entrypoints.api import create_app
+from autoeval.identity import ensure_superadmin_bootstrap, superadmin_bootstrap_error
 from autoeval.identity.models import OAuthState, PlatformUser, UserSession
 from autoeval.identity.providers import (
     GitCodeProvider,
@@ -39,6 +40,21 @@ def _github_provider() -> GitHubProvider:
     return GitHubProvider(
         "cid", "secret", "http://127.0.0.1:8000/api/autoeval/v1/auth/callback/github"
     )
+
+
+def _production_settings(**overrides) -> Settings:
+    base = {
+        "environment": "production",
+        "auth_mode": "oauth",
+        "oauth_enabled_providers": ["github"],
+        "github_client_id": "gid",
+        "github_client_secret": "gsec",
+        "oauth_redirect_base": "https://api.example.com",
+        "frontend_origin": "https://app.example.com",
+        "admin_accounts": ["github:1"],
+    }
+    base.update(overrides)
+    return _settings(**base)
 
 
 def test_csv_env_lists_are_split():
@@ -123,6 +139,77 @@ def test_production_identity_config():
         superadmin_accounts=["gitcode:1"],
     )
     assert gitcode_only.auth_mode == "oauth"
+
+
+def test_superadmin_bootstrap_policy():
+    """首次部署只配置普通管理员时不满足超管产生条件；升级部署有既有超管即可。"""
+    assert superadmin_bootstrap_error(
+        environment="production", superadmin_accounts=[], valid_superadmin_count=0
+    )
+    assert (
+        superadmin_bootstrap_error(
+            environment="production", superadmin_accounts=[], valid_superadmin_count=1
+        )
+        is None
+    )
+    assert (
+        superadmin_bootstrap_error(
+            environment="production",
+            superadmin_accounts=["github:1"],
+            valid_superadmin_count=0,
+        )
+        is None
+    )
+    assert (
+        superadmin_bootstrap_error(
+            environment="development", superadmin_accounts=[], valid_superadmin_count=0
+        )
+        is None
+    )
+
+
+class _CountSessions:
+    """最小会话桩：只返回有效超管数量，并记录是否真的查了库。"""
+
+    def __init__(self, count: int):
+        self.count = count
+        self.calls = 0
+
+    def __call__(self):
+        return self
+
+    async def __aenter__(self):
+        self.calls += 1
+        return self
+
+    async def __aexit__(self, *exc_info):
+        return False
+
+    async def scalar(self, _statement):
+        return self.count
+
+
+async def test_ensure_superadmin_bootstrap_rejects_admin_only_first_deployment():
+    settings = _production_settings()
+    first_deployment = _CountSessions(0)
+    with pytest.raises(RuntimeError):
+        await ensure_superadmin_bootstrap(first_deployment, settings)
+    assert first_deployment.calls == 1
+
+    # 已有有效超管的升级部署允许启动，无需重复配置引导白名单
+    upgraded = _CountSessions(1)
+    await ensure_superadmin_bootstrap(upgraded, settings)
+
+    # 配置了超管白名单时直接放行，不查库
+    whitelisted = _production_settings(superadmin_accounts=["github:1"])
+    skipped = _CountSessions(0)
+    await ensure_superadmin_bootstrap(skipped, whitelisted)
+    assert skipped.calls == 0
+
+    # 非生产环境不执行该校验
+    development = _CountSessions(0)
+    await ensure_superadmin_bootstrap(development, _settings())
+    assert development.calls == 0
 
 
 def test_github_authorize_url():

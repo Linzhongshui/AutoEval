@@ -130,13 +130,18 @@ docker tag alpine@sha256:5b10f432ef3da1b8d4c7eb6c487f2f5a8f096bc91145e68878dd4a5
 set -eu
 test "$(docker image inspect -f '{{.Id}}' autoeval/r13-harbor:container-fix-offline-shared-uid)" = sha256:a7ce5417c0846940367fc0659d45de796db8e5849cb88dcc625a3d0b72ea23f1
 test "$(docker image inspect -f '{{.Id}}' autoeval/deepswe:offline-e968d1b-issue38-v1)" = sha256:31bd3acc6fdb13a9893b7570a511e4bdc9e4b6aed66a1dc674c1113cf72b0d17
-cd deploy/executors/deepswe
-docker build --pull=false --network none -f 698ff2d1/Dockerfile -t autoeval/r13-harbor:698ff2d1-issue38 .
+cd deploy/executors
+# 设置为部署允许的模型 HTTPS 源，如 https://api.deepseek.com。
+: "${DEEPSWE_MODEL_ORIGIN:?请先设置模型 HTTPS 源}"
+docker build --pull=false --network none --build-arg DEEPSWE_MODEL_ORIGIN="$DEEPSWE_MODEL_ORIGIN" \
+  -f deepswe/698ff2d1/Dockerfile -t autoeval/r13-harbor:698ff2d1-issue38 .
 image_id=$(docker image inspect -f '{{.Id}}' autoeval/r13-harbor:698ff2d1-issue38)
 test "$(id -u)" -ne 0
 docker run --rm -i --network none --user "$(id -u):$(id -g)" -e HOME=/tmp \
   -e LITELLM_LOCAL_MODEL_COST_MAP=True \
-  --entrypoint /opt/venvs/harbor/bin/python "$image_id" - < e968d1b/verify.py
+  --entrypoint /opt/venvs/harbor/bin/python "$image_id" - < deepswe/e968d1b/verify.py
 ```
 
-验证通过后，备份本地开发环境的 `AE_PLANNING_CONTAINER_CONFIG`，将目标 SSH 节点上匹配完整 revision `698ff2d1e027c07df37bdd158b62aace2a41ae3b` 的 Harbor 执行模板的 `image_id` 更新为实测值。用新计划提交样本以冻结新的镜像身份。需要回退时，将该模板的 `image_id` 恢复为原值。
+模型源与 Agent 阶段白名单匹配时，runner 在每次创建试验环境时解析该域名，并把地址提供给 Harbor 出口代理。验收时用非 root 用户在 Agent 阶段验证目标域名的 TLS 握手，再切换到 Verifier 的禁网策略，检查相同握手受到阻止。
+
+验证通过后，备份目标环境的 `AE_PLANNING_CONTAINER_CONFIG`，将目标 SSH 节点上匹配完整 revision `698ff2d1e027c07df37bdd158b62aace2a41ae3b` 的 Harbor 执行模板的 `image_id` 更新为实测值。用新计划提交样本以冻结新的镜像身份。需要回退时，将该模板的 `image_id` 恢复为原值。

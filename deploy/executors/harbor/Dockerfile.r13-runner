@@ -45,11 +45,8 @@ RUN task=/benchmark/ais_bench/benchmark/tasks/custom_tasks/harbor_agent_task.py 
     && sed -i '/^        model_names = model_cfg.get("model_names")/i\        from harbor.harbor_model_network import agent_phase_model_hosts' "$task" \
     && sed -i 's/list(model_cfg.get("extra_allowed_hosts") or \[\])/agent_phase_model_hosts(model_cfg, agent_name, env)/' "$task"
 
-RUN docker_env=/opt/autoeval-harbor-f59cb89/src/harbor/environments/docker/docker.py \
-    && grep -Fq 'self._host_network = host_network' "$docker_env" \
-    && grep -Fq 'self._egress_control_services_compose_temp_dir = tempfile.TemporaryDirectory()' "$docker_env" \
-    && sed -i '/self._host_network = host_network/a\        self._model_phase_policies = tuple(phase_network_policies)' "$docker_env" \
-    && sed -i '/self._egress_control_services_compose_temp_dir = tempfile.TemporaryDirectory()/i\        from harbor.harbor_model_network import model_host_mapping\n        if mapping := model_host_mapping(self._model_phase_policies):\n            services[self._EGRESS_CONTROL_SERVICE_NAME] = {"extra_hosts": mapping}\n' "$docker_env"
+COPY install-model-host-mapping.sh /opt/autoeval/install-model-host-mapping.sh
+RUN sh /opt/autoeval/install-model-host-mapping.sh
 
 COPY egress/patch_harbor.py egress/diagnostics.py egress/release.json /opt/autoeval/harbor-egress/
 RUN /opt/venvs/harbor/bin/python /opt/autoeval/harbor-egress/patch_harbor.py

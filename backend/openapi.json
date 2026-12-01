@@ -3779,6 +3779,91 @@
         }
       }
     },
+    "/api/autoeval/v1/evaluation-tasks/{run_id}/jobs/{job_id}/download": {
+      "get": {
+        "tags": [
+          "executor files"
+        ],
+        "summary": "Job Download",
+        "operationId": "job_download_api_autoeval_v1_evaluation_tasks__run_id__jobs__job_id__download_get",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Run Id"
+            }
+          },
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Job Id"
+            }
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2048,
+              "title": "Path"
+            }
+          },
+          {
+            "name": "archived",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Archived"
+            }
+          },
+          {
+            "name": "directory",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Directory"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/autoeval/v1/test-configs/{config_id}/execution-spec": {
       "get": {
         "tags": [
@@ -9432,6 +9517,17 @@
           "size": {
             "type": "integer",
             "title": "Size"
+          },
+          "download_available": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Download Available"
           }
         },
         "type": "object",
@@ -9888,6 +9984,17 @@
           "size": {
             "type": "integer",
             "title": "Size"
+          },
+          "download_available": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Download Available"
           },
           "source": {
             "type": "string",
@@ -10361,6 +10468,17 @@
           "size": {
             "type": "integer",
             "title": "Size"
+          },
+          "download_available": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Download Available"
           }
         },
         "type": "object",

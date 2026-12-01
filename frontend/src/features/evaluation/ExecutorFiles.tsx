@@ -48,7 +48,7 @@ function ReadStatus({ read }: { read?: { error?: string; updated?: number } }) {
   return <p role="status">{read.error}{read.updated && " 上次更新 " + new Date(read.updated).toLocaleTimeString()}</p>;
 }
 
-function PreviewContent({ url, path, revision, interval }: { url: string; path: string; revision: number; interval: number }) {
+function PreviewContent({ url, downloadUrl, path, revision, interval }: { url: string; downloadUrl: string; path: string; revision: number; interval: number }) {
   const read = useJobRead<Result>(url, interval, revision);
   const result = read?.data;
   const preview = useRef<HTMLPreElement>(null);
@@ -62,6 +62,8 @@ function PreviewContent({ url, path, revision, interval }: { url: string; path: 
   if (result.state !== "text") return <p role="status">{messages[result.state] || "无法读取文件"}</p>;
   return <>
     <ReadStatus read={read} />
+    {(!result.archived || result.download_available) && <a className="link" href={downloadUrl}>下载完整文件</a>}
+    {result.archived && result.download_available === false && <small>历史归档仅保存了预览片段。</small>}
     <pre ref={preview} onScroll={e => { const el = e.currentTarget; follow.current = el.scrollHeight - el.clientHeight - el.scrollTop < 8; }} tabIndex={0} aria-label="文件内容" className="snapshot executor-file-preview">{result.content}</pre>
     <p className="executor-preview-range">{result.archived ? "归档预览" : "现场预览"}{result.format === "hex" && " · 十六进制"} · 字节范围 [{result.start}, {result.end})，共 <span title={`${result.size} B`}>{fileSize(result.size)}</span>{(result.start !== 0 || result.end !== result.size) && " · 已截断"}</p>
   </>;
@@ -91,6 +93,9 @@ function Browser({ base, debugBase, interval }: { base: string; debugBase?: stri
   if (outputs) previewParams.set("archived", String(archived));
   else previewParams.set("view", archived ? "archive" : "directory");
   const previewUrl = (outputs ? base + "/preview" : debugBase) + "?" + previewParams;
+  const downloadParams = new URLSearchParams({ path: selectedPath || "", archived: String(archived) });
+  if (!outputs) downloadParams.set("directory", "true");
+  const downloadUrl = "/api/autoeval/v1" + base + "/download?" + downloadParams;
 
   useEffect(() => {
     const panel = dialog.current;
@@ -184,7 +189,7 @@ function Browser({ base, debugBase, interval }: { base: string; debugBase?: stri
           <button className="executor-icon-button" title="刷新预览" aria-label="刷新预览" onClick={() => refreshPreview(v => v + 1)}><RefreshCw size={16} /></button>
           <button className="executor-icon-button" title="关闭预览" aria-label="关闭预览" onClick={closePreview}><X size={18} /></button>
         </header>
-        <PreviewContent key={selectedPath} url={previewUrl} path={selectedPath} interval={interval} revision={revision + previewRevision} />
+        <PreviewContent key={selectedPath} url={previewUrl} downloadUrl={downloadUrl} path={selectedPath} interval={interval} revision={revision + previewRevision} />
       </dialog> : null}
     </div>
   </>;

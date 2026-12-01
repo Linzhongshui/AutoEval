@@ -79,4 +79,6 @@ Task Planner 仅用于估算耗时和建议执行顺序、数据集并发及 cas
 
 开发诊断接口为 `GET /api/autoeval/v1/evaluation-tasks/{run_id}/executor-files`（作业列表）和 `GET /api/autoeval/v1/evaluation-tasks/{run_id}/executor-files/{job_id}`（目录或文件）。后者接受作业相对路径 `path` 和目录分页 `offset`。生产环境禁用这两个接口。
 
-精度作业在执行结束或取消时递归登记 `output/` 和 `outputs/` 中的文件。每个普通文件可预览最多 64 KiB。首批文本预览随作业清单保存，超出内联预算的文本及开发环境的二进制预览单独归档，读取时校验 SHA-256。历史归档若仅登记了文本文件的名称和大小，打开时会尝试读取同一作业仍保留的现场文件；现场已清理时，页面提示正文未归档。
+在「测评产物」中选择文件，点击「下载完整文件」即可保存完整的脱敏内容。在线预览最多显示 64 KiB。下载接口为 `GET /api/autoeval/v1/evaluation-tasks/{run_id}/jobs/{job_id}/download?path=…`，下载归档时传 `archived=true`。开发和测试环境的作业目录支持传 `directory=true`。
+
+精度作业结束或取消时，平台归档 `output/` 和 `outputs/` 中允许读取的普通文件。大文件的完整内容单独存储，下载归档前校验 SHA-256。历史作业优先读取已有正文，也可按原路径从同一作业的已校验轨迹或保留的现场回读。仅剩预览片段或文件信息时，页面会说明已保留的范围。

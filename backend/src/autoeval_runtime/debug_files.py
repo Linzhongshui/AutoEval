@@ -1,5 +1,6 @@
 """Standalone POSIX reader for a single executor mount. Inputs arrive on stdin."""
 
+import base64
 import codecs
 import errno
 import hashlib
@@ -154,7 +155,7 @@ def redact_fields(content):
     )
 
 
-def masked_slice(raw, start, end, fingerprint):
+def masked_slice(raw, start, end, fingerprint, *, continuation=False):
     """Mask literal credentials even across a preview boundary or after key rotation."""
     length = fingerprint["length"]
     visible = []
@@ -166,7 +167,9 @@ def masked_slice(raw, start, end, fingerprint):
         if hashlib.sha256(raw[pos : pos + prefix]).hexdigest() != fingerprint["prefix"]:
             continue
         if hashlib.sha256(raw[pos : pos + length]).hexdigest() == fingerprint["digest"]:
-            visible.extend([raw[cursor : max(pos, cursor)], b"[REDACTED]"])
+            visible.append(raw[cursor : max(pos, cursor)])
+            if pos >= start or not continuation:
+                visible.append(b"[REDACTED]")
             cursor = min(end, pos + length)
     visible.append(raw[cursor:end])
     return b"".join(visible)
@@ -287,7 +290,7 @@ def browse_job(root, request):
                 fd = opened(name, fd, directory=i < len(parts) - 1)
         info = os.fstat(fd)
         if stat.S_ISDIR(info.st_mode):
-            if request.get("view") in {"preview", "log"}:
+            if request.get("view") in {"preview", "log", "download-part"}:
                 return {"state": "forbidden"}
             entries = []
             with os.scandir(fd) as items:
@@ -321,6 +324,25 @@ def browse_job(root, request):
             }
         if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
             return {"state": "forbidden"}
+        if request.get("view") == "download-part":
+            def version(st):
+                return [st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns]
+
+            identity = version(info)
+            start = request.get("offset", 0)
+            if not 0 <= start <= info.st_size or request.get("version", identity) != identity:
+                return {"state": "changed"}
+            end = min(start + 256 * 1024, info.st_size)
+            overlap = fingerprint["length"] - 1
+            begin = max(0, start - overlap)
+            raw = os.pread(fd, min(info.st_size, end + overlap) - begin, begin)
+            if len(raw) < end - begin or version(os.fstat(fd)) != identity:
+                return {"state": "changed"}
+            visible = masked_slice(raw, start - begin, end - begin, fingerprint, continuation=True)
+            return {
+                "state": "part", "size": info.st_size, "version": identity, "end": end,
+                "data": base64.b64encode(visible).decode("ascii"),
+            }
         tail = parts[-1].lower().endswith(".log")
         start = max(0, info.st_size - LIMIT) if tail else 0
         end = min(start + LIMIT, info.st_size)

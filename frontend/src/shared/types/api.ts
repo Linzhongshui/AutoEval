@@ -1219,6 +1219,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/autoeval/v1/evaluation-tasks/{run_id}/jobs/{job_id}/download": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Job Download */
+        get: operations["job_download_api_autoeval_v1_evaluation_tasks__run_id__jobs__job_id__download_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/autoeval/v1/test-configs/{config_id}/execution-spec": {
         parameters: {
             query?: never;
@@ -3002,6 +3019,8 @@ export interface components {
             end: number;
             /** Size */
             size: number;
+            /** Download Available */
+            download_available?: boolean | null;
         };
         /** ExplorationSubmitted */
         ExplorationSubmitted: {
@@ -3169,6 +3188,8 @@ export interface components {
             end: number;
             /** Size */
             size: number;
+            /** Download Available */
+            download_available?: boolean | null;
             /**
              * Source
              * @enum {string}
@@ -3346,6 +3367,8 @@ export interface components {
             end: number;
             /** Size */
             size: number;
+            /** Download Available */
+            download_available?: boolean | null;
         };
         /** PageEnvelope[ConfigListItem] */
         PageEnvelope_ConfigListItem_: {
@@ -6543,6 +6566,42 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Envelope_Union_OutputPreview__ExecutorFileStatus__"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    job_download_api_autoeval_v1_evaluation_tasks__run_id__jobs__job_id__download_get: {
+        parameters: {
+            query: {
+                path: string;
+                archived?: boolean;
+                directory?: boolean;
+            };
+            header?: never;
+            path: {
+                run_id: string;
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": string;
                 };
             };
             /** @description Validation Error */

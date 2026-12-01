@@ -14,6 +14,7 @@ import pytest
 from pydantic import SecretStr, ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.engine import make_url
+from sqlalchemy.ext.asyncio import create_async_engine
 
 from autoeval.catalog.registry import Asset, AssetVersion
 from autoeval.entrypoints.api import create_app
@@ -294,9 +295,13 @@ async def test_unified_tasks_isolated_postgres(monkeypatch):
     )
     app = create_app(settings)
     try:
-        async with app.router.lifespan_context(app):
-            async with app.state.engine.begin() as conn:
+        setup_engine = create_async_engine(settings.database_url.get_secret_value())
+        try:
+            async with setup_engine.begin() as conn:
                 await conn.run_sync(Base.metadata.create_all)
+        finally:
+            await setup_engine.dispose()
+        async with app.router.lifespan_context(app):
             async with app.state.sessions() as session, session.begin():
                 asset = Asset(asset_key="test-model", kind="model", name="Test model")
                 session.add(asset)

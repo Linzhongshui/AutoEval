@@ -21,7 +21,12 @@ def test_confirm_from_original_task(operation):
     def api(route):
         path = route.request.url.split("/api/autoeval/v1", 1)[-1].split("?", 1)[0]
         data = []
-        if path == "/evaluation-tasks":
+        if path == "/auth/me":
+            data = {
+                "id": "fixture-user", "provider": "local", "login": "fixture",
+                "display_name": "Fixture", "role": "regular",
+            }
+        elif path == "/evaluation-tasks":
             data = [
                 {
                     "id": "task",

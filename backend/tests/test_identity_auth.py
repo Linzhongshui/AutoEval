@@ -1,5 +1,6 @@
 """Identity auth: settings parsing, provider OAuth flows and local-mode endpoints."""
 
+import secrets
 import uuid as uuid_lib
 from datetime import UTC, datetime, timedelta
 from urllib.parse import parse_qs, urlsplit
@@ -11,7 +12,8 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from autoeval.entrypoints.api import create_app
 from autoeval.identity import ensure_superadmin_bootstrap
-from autoeval.identity.models import OAuthState, PlatformUser, UserSession
+from autoeval.identity.models import OAuthState, PasswordCredential, PlatformUser, UserSession
+from autoeval.identity.passwords import hash_password
 from autoeval.identity.providers import (
     GitCodeProvider,
     GitHubProvider,
@@ -160,6 +162,20 @@ async def test_production_superadmin_bootstrap(isolated_database_url):
             stored.suspended_at = datetime.now(UTC)
         with pytest.raises(RuntimeError, match="superadmin"):
             await ensure_superadmin_bootstrap(sessions, settings)
+
+        async with sessions.begin() as session:
+            stored = await session.get(PlatformUser, user.id)
+            stored.suspended_at = None
+            stored.provider = "password"
+        with pytest.raises(RuntimeError, match="superadmin"):
+            await ensure_superadmin_bootstrap(sessions, settings)
+        async with sessions.begin() as session:
+            session.add(
+                PasswordCredential(
+                    user_id=user.id, password_hash=hash_password(secrets.token_urlsafe())
+                )
+            )
+        await ensure_superadmin_bootstrap(sessions, settings)
     finally:
         async with sessions.begin() as session:
             await session.execute(delete(PlatformUser).where(PlatformUser.provider_uid == uid))

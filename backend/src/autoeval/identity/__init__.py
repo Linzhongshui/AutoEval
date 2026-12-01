@@ -3,9 +3,9 @@
 import logging
 from datetime import UTC, datetime
 
-from sqlalchemy import delete, func, select, tuple_
+from sqlalchemy import delete, func, or_, select, tuple_
 
-from autoeval.identity.models import OAuthState, PlatformUser, UserSession
+from autoeval.identity.models import OAuthState, PasswordCredential, PlatformUser, UserSession
 from autoeval.identity.providers import available_providers
 from autoeval.identity.routes import router
 
@@ -31,7 +31,13 @@ async def ensure_superadmin_bootstrap(sessions, settings) -> None:
 
     async with sessions() as session:
         active = select(PlatformUser.id).where(
-            PlatformUser.provider.in_(providers),
+            or_(
+                PlatformUser.provider.in_(providers),
+                (PlatformUser.provider == "password")
+                & select(PasswordCredential.user_id)
+                .where(PasswordCredential.user_id == PlatformUser.id)
+                .exists(),
+            ),
             PlatformUser.role == "superadmin",
             PlatformUser.suspended_at.is_(None),
         )

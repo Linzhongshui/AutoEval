@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react";
-import { Ban, RotateCcw, Search } from "lucide-react";
-import { apiGetPage, apiPatch, ApiError } from "../../shared/api";
+import { useEffect, useState, type FormEvent } from "react";
+import { Ban, RotateCcw, Search, UserPlus } from "lucide-react";
+import { apiGetPage, apiPatch, apiPost, ApiError } from "../../shared/api";
 import { Badge } from "../../shared/ui/Badge";
 import type { CurrentUser } from "../identity/useCurrentUser";
 import type { components } from "../../shared/types/api";
@@ -13,6 +13,45 @@ const roleLabels = {
   regular: "普通用户",
 } as const;
 
+function CreateUserForm({ onCreated, onCancel }: { onCreated: (user: AdminUser) => void; onCancel: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (busy) return;
+    const fields = new FormData(event.currentTarget);
+    const body: components["schemas"]["CreatePasswordUser"] = {
+      username: String(fields.get("username")).trim(),
+      password: String(fields.get("password")),
+    };
+    setBusy(true);
+    setError("");
+    try {
+      onCreated(await apiPost<AdminUser>("/admin/users", body));
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "创建失败，请重试。");
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <form className="admin-create-form" id="admin-create-user" onSubmit={submit} aria-label="创建用户名账号">
+      <h3>创建用户名账号</h3>
+      <label htmlFor="create-username">用户名</label>
+      <input id="create-username" name="username" autoComplete="off" spellCheck={false} required
+        minLength={3} maxLength={64} pattern={String.raw`[A-Za-z0-9][A-Za-z0-9_.\-]*`} aria-describedby="username-rule" />
+      <small id="username-rule">3–64 个字符，以字母或数字开头，可含点、下划线和连字符。大小写等同。</small>
+      <label htmlFor="create-password">密码</label>
+      <input id="create-password" name="password" type="password" autoComplete="new-password"
+        required minLength={12} maxLength={128} aria-describedby="password-rule" />
+      <small id="password-rule">12–128 个字符。新账号的角色为普通用户。</small>
+      {error && <div className="login-error" role="alert">{error}</div>}
+      <div><button className="primary" disabled={busy} type="submit">{busy ? "正在创建…" : "创建账号"}</button>
+        <button type="button" disabled={busy} onClick={onCancel}>取消</button></div>
+    </form>
+  );
+}
+
 export function AdminUsers({
   notify,
   viewer,
@@ -22,6 +61,7 @@ export function AdminUsers({
 }) {
   // 角色变更（任何方向）仅超级管理员可执行；管理员只能停用/恢复普通用户
   const canManageRoles = viewer.role === "superadmin";
+  const [creating, setCreating] = useState(false);
   const [query, setQuery] = useState("");
   const [appliedQuery, setAppliedQuery] = useState("");
   const [rows, setRows] = useState<AdminUser[]>([]);
@@ -101,8 +141,18 @@ export function AdminUsers({
           />
           <button type="submit"><Search size={15} />搜索</button>
         </form>
+        <button type="button" className="primary" aria-expanded={creating} disabled={creating} onClick={() => setCreating(true)}>
+          <UserPlus size={16} />创建用户名账号
+        </button>
         <span className="admin-total">共 {total} 位用户</span>
       </div>
+      {creating && <CreateUserForm onCancel={() => setCreating(false)} onCreated={user => {
+        setCreating(false);
+        setQuery("");
+        setAppliedQuery("");
+        setAttempt(value => value + 1);
+        notify(`已创建账号 ${user.login}`);
+      }} />}
       {message && <p role="status" className="empty">{message}</p>}
       {rows.length > 0 && (
         <div className="user-table-wrap">
@@ -142,7 +192,7 @@ export function AdminUsers({
                         </span>
                       </span>
                     </td>
-                    <td>{user.provider}</td>
+                    <td>{({ password: "用户名", github: "GitHub", gitcode: "GitCode" })[user.provider] ?? user.provider}</td>
                     <td>{user.email || "—"}</td>
                     <td>
                       <select

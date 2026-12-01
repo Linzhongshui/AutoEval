@@ -1,25 +1,24 @@
-import { AlertCircle, ArrowRight, LogIn, RefreshCw } from "lucide-react";
+import { useState, type FormEvent } from "react";
+import { AlertCircle, ArrowRight, Eye, EyeOff, LogIn } from "lucide-react";
+import { apiPost, ApiError } from "../../shared/api";
+import type { components } from "../../shared/types/api";
 import type { ProvidersState } from "./useCurrentUser";
 
 const errorMessages: Record<string, string> = {
-  canceled: "您已取消授权，未完成登录。",
-  invalid_state: "登录请求已失效或校验未通过，请重新尝试。",
-  expired: "登录授权已过期，请重新登录。",
-  oauth_failed: "登录失败：平台授权或账号信息获取未成功，请重试。",
-  suspended: "该账号已被停用，请联系管理员。",
+  canceled: "您已取消授权，可以重新登录。",
+  invalid_state: "登录请求已失效，请重新登录。",
+  expired: "授权已过期，请重新登录。",
+  oauth_failed: "未能完成授权，请重试。",
+  suspended: "该账号已停用，请联系管理员。",
   session_expired: "登录已过期，请重新登录。",
 };
 
-// 纯展示组件：登录方式列表由父级 App 统一获取并守卫，
-// 请求失败与空列表分别呈现错误，不出现“悄悄放行”的情况。
-export function LoginPage({
-  error,
-  onEnter,
-  localMode,
-  providers,
-  onRetry,
-  notice = null,
-}: {
+const oauthOptions = [
+  { key: "github", name: "GitHub", Icon: GitHubIcon },
+  { key: "gitcode", name: "GitCode", Icon: GitCodeIcon },
+];
+
+export function LoginPage({ error, onEnter, localMode, providers, onRetry, notice }: {
   error: string | null;
   onEnter: () => void;
   localMode: boolean;
@@ -27,76 +26,85 @@ export function LoginPage({
   onRetry: () => void;
   notice?: string | null;
 }) {
-  const message = error ? (errorMessages[error] ?? "登录未完成，请重试。") : "";
+  const [pending, setPending] = useState(false);
+  const [failure, setFailure] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
+  const message = failure || (error ? errorMessages[error] ?? "登录未完成，请重试。" : "");
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (pending) return;
+    const fields = new FormData(event.currentTarget);
+    const body: components["schemas"]["PasswordLogin"] = {
+      username: String(fields.get("username")).trim(),
+      password: String(fields.get("password")),
+    };
+    setPending(true);
+    setFailure("");
+    try {
+      await apiPost("/auth/password", body);
+      onEnter();
+    } catch (err) {
+      setFailure(err instanceof ApiError && err.status !== 422 ? err.message : "登录失败，请检查用户名和密码后重试。");
+    } finally {
+      setPending(false);
+    }
+  }
 
   return (
-    <div className="login-page">
-      <div className="login-card" role="main">
-        <img className="login-logo" src="/brand/autoeval-logo.svg" alt="AutoEval" />
-        <h1>登录 AutoEval</h1>
-        <p className="login-sub">使用 GitHub 或 GitCode 账号登录，新账号默认为普通用户。</p>
-        {message && (
-          <div className="login-error" role="alert">
-            <AlertCircle size={16} />
-            {message}
-          </div>
-        )}
-        {!message && notice && (
-          <div className="login-notice" role="status">
-            <AlertCircle size={16} />
-            {notice}
-          </div>
-        )}
+    <main className="login-page">
+      <section className="login-card" aria-labelledby="signin-heading">
+        <header className="login-header">
+          <img className="login-logo" src="/brand/autoeval-logo.svg" alt="AutoEval" />
+          <h1 id="signin-heading">登录工作空间</h1>
+          {!localMode && <p className="login-sub">使用管理员分配的用户名和密码登录。</p>}
+        </header>
+        {message && <div className="login-error" role="alert"><AlertCircle size={16} />{message}</div>}
+        {!message && notice && <div className="login-notice" role="status">{notice}</div>}
         {localMode ? (
-          <div className="login-local" role="status">
+          <div className="login-local">
             <p>当前为本地开发模式，无需登录。</p>
-            <button className="primary" type="button" onClick={onEnter}>
-              <LogIn size={16} />
-              进入控制台
-            </button>
+            <button className="primary" type="button" onClick={onEnter}><LogIn size={16} />进入控制台</button>
           </div>
-        ) : providers.status === "failed" ? (
-          <>
-            <div className="login-error" role="alert">
-              <AlertCircle size={16} />
-              无法获取登录方式，请检查后端连接或 OAuth 配置。
-            </div>
-            <button className="login-retry" type="button" onClick={onRetry}>
-              <RefreshCw size={14} />
-              重试
-            </button>
-          </>
-        ) : providers.status === "loading" ? (
-          <p className="login-loading" role="status">正在读取登录方式…</p>
-        ) : providers.list.length === 0 ? (
-          <>
-            <div className="login-error" role="alert">
-              <AlertCircle size={16} />
-              OAuth 登录方式未配置：请在后端配置 GitHub/GitCode 应用凭据后重启服务。
-            </div>
-            <button className="login-retry" type="button" onClick={onRetry}>
-              <RefreshCw size={14} />
-              重试
-            </button>
-          </>
         ) : (
-          <div className="login-actions">
-            {providers.list.map((provider) => (
-              <a
-                key={provider.provider}
-                className="login-button"
-                href={`/api/autoeval/v1/auth/login/${provider.provider}`}
-              >
-                {provider.provider === "github" ? <GitHubIcon /> : <GitCodeIcon />}
-                <span>使用 {provider.display_name} 登录</span>
-                <ArrowRight size={16} />
-              </a>
-            ))}
-          </div>
+          <>
+            <form className="login-form" onSubmit={submit}>
+              <label htmlFor="signin-username">用户名</label>
+              <input id="signin-username" name="username" autoComplete="username" autoCapitalize="none"
+                spellCheck={false} placeholder="输入用户名" maxLength={64} required />
+              <label htmlFor="signin-password">密码</label>
+              <div className="login-password">
+                <input id="signin-password" name="password" type={showPassword ? "text" : "password"}
+                  autoComplete="current-password" placeholder="输入密码" maxLength={128} required />
+                <button type="button" onClick={() => setShowPassword(!showPassword)}
+                  aria-label={showPassword ? "隐藏密码" : "显示密码"}>
+                  {showPassword ? <EyeOff size={17} /> : <Eye size={17} />}
+                </button>
+              </div>
+              <button className="primary login-submit" type="submit" disabled={pending}>
+                {pending ? "正在登录…" : "登录"}<ArrowRight size={16} />
+              </button>
+            </form>
+            <div className="login-divider">其他登录方式</div>
+            <div className="login-actions">
+              {oauthOptions.map(({ key, name, Icon }) => {
+                if (providers.status === "ready" && providers.list.some(p => p.provider === key)) {
+                  return <a key={key} className="login-button" aria-label={`使用 ${name} 登录`}
+                    href={`/api/autoeval/v1/auth/login/${key}`}><Icon />{name}</a>;
+                }
+                const status = providers.status === "ready" ? "未配置" : providers.status === "loading" ? "读取中" : "不可用";
+                return <button key={key} className="login-button" type="button" disabled>
+                  <Icon /><span>{name}</span><small>{status}</small>
+                </button>;
+              })}
+            </div>
+            {providers.status === "failed" && <div className="login-provider-error" role="status">
+              第三方登录方式读取失败。<button className="login-retry" onClick={onRetry}>重试</button>
+            </div>}
+          </>
         )}
-        <p className="login-foot">登录即表示同意平台读取该账号的公开资料（用户名、头像）。</p>
-      </div>
-    </div>
+      </section>
+    </main>
   );
 }
 

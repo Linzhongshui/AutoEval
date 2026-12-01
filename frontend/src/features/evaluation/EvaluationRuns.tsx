@@ -8,7 +8,7 @@ import { SubmissionReview } from "./SubmissionReview";
 import { ManagementDrawer } from "../../shared/ui/ManagementDrawer";
 import { ListPagination } from "../../shared/ui/ListPagination";
 import { useEffect, useRef, useState } from "react";
-import { CheckCircle2, CircleAlert, Layers, Play } from "lucide-react";
+import { CheckCircle2, CircleAlert, FileText, Layers, Play } from "lucide-react";
 import { apiGet, apiGetPage, apiPost } from "../../shared/api";
 import type { Config, Resource, Run, RunDetail, Target } from "./types";
 import { datasetSampleProgress, eligibleConfig, eligibleTarget, formatTime, isTerminal, resourceLabel, runLink, withSelected } from "./logic";
@@ -213,22 +213,30 @@ export function EvaluationRuns({ runId = "", initialTarget = "", allowSubmit = f
       {detail && (
         <article key={detail.id} className="card stack execution-detail restored-detail" data-testid="evaluation-detail">
           <header className="run-heading">
-            <div className="spread"><div className="detail-title">
-              <h1 title={detail.id}>任务 {detail.id.slice(0, 8)}</h1>
-              <span className={`run-status ${taskStatus(detail.state).tone}`} data-testid="evaluation-state">
-                {detail.state === "failed" && <CircleAlert size={15} aria-hidden="true" />}{taskStatus(detail.state).label}
-              </span>
+            <div className="run-heading-row">
+              <div className="detail-title">
+                <h1 title={detail.id}>任务 {detail.id.slice(0, 8)}</h1>
+                <span className={`run-status ${taskStatus(detail.state).tone}`} data-testid="evaluation-state">
+                  {detail.state === "failed" && <CircleAlert size={15} aria-hidden="true" />}{taskStatus(detail.state).label}
+                </span>
+              </div>
+              {(!terminal(detail.state) || detail.report) && (
+                <div className="inline">
+                  {!terminal(detail.state) && <button disabled={busy} onClick={() => void action("cancel")}>取消测评</button>}
+                  {detail.report && <a className="primary button" href={`#report/${detail.report.id}`}>
+                    <FileText size={16} aria-hidden="true" />查看报告
+                  </a>}
+                </div>
+              )}
             </div>
-            <div className="inline">{!terminal(detail.state) && <button disabled={busy} onClick={() => void action("cancel")}>取消测评</button>}{detail.report && <a className="primary button" href={`#report/${detail.report.id}`}>查看报告</a>}</div></div>
-          <div className="execution-meta">
-            <span>模型 <b>{detail.snapshot?.remote_model || "—"}</b></span>
-            <span>运行方式 <b>{performanceTask ? (agentx ? "AgentX 轨迹回放" : "普通推理") : <>{detail.snapshot?.dataset_concurrency != null
-              ? (detail.snapshot.dataset_concurrency > 1 ? "并行" : "串行")
-              : (detail.datasets?.length === 1 ? "串行" : "待确认")} · 探索</>}</b></span>
-
-            <span>资源 <b>{resourceLabel(detail.snapshot?.resource_kind)}</b></span>
-            <span>创建时间 <b>{time(detail.created_at)}</b></span>
-          </div>
+            <dl className="execution-meta">
+              <div><dt>模型</dt> <dd>{detail.snapshot?.remote_model || "—"}</dd></div>
+              <div><dt>运行方式</dt> <dd>{performanceTask ? (agentx ? "AgentX 轨迹回放" : "普通推理") : <>{detail.snapshot?.dataset_concurrency != null
+                ? (detail.snapshot.dataset_concurrency > 1 ? "并行" : "串行")
+                : (detail.datasets?.length === 1 ? "串行" : "待确认")} · 探索</>}</dd></div>
+              <div><dt>资源</dt> <dd>{resourceLabel(detail.snapshot?.resource_kind)}</dd></div>
+              <div><dt>创建时间</dt> <dd>{time(detail.created_at)}</dd></div>
+            </dl>
           </header>
           <div className="tabs run-detail-tabs" role="group" aria-label="任务详情视图">
             {detailTabs.map(name => <button key={name} aria-pressed={activeTab === name}

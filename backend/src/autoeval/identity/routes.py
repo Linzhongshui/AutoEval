@@ -5,15 +5,29 @@ import secrets
 import uuid as uuid_lib
 from datetime import UTC, datetime, timedelta
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import JSONResponse, RedirectResponse
 from sqlalchemy import delete, select
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.concurrency import run_in_threadpool
 
-from autoeval.identity.guards import SESSION_COOKIE, local_principal, resolve_principal
-from autoeval.identity.models import OAuthState, PlatformUser, UserSession
+from autoeval.identity.guards import (
+    SESSION_COOKIE,
+    local_principal,
+    principal_from_user,
+    resolve_principal,
+)
+from autoeval.identity.models import OAuthState, PasswordCredential, PlatformUser, UserSession
+from autoeval.identity.passwords import DUMMY_HASH, verify_password
 from autoeval.identity.providers import OAuthFlowError, available_providers
-from autoeval.identity.schemas import AuthResponse, CurrentUserView, LogoutResult, ProviderOption
+from autoeval.identity.schemas import (
+    AuthResponse,
+    CurrentUserView,
+    LogoutResult,
+    PasswordLogin,
+    ProviderOption,
+)
 from autoeval.infrastructure.config import Settings
 
 logger = logging.getLogger("autoeval.identity")
@@ -60,6 +74,81 @@ def _admin_accounts(settings: Settings) -> set[str]:
 def _superadmin_accounts(settings: Settings) -> set[str]:
     """AE_SUPERADMIN_ACCOUNTS：同上格式，用于首超级管理员引导。"""
     return {entry.strip() for entry in settings.superadmin_accounts if ":" in entry}
+
+
+def _new_session(
+    session: AsyncSession, user_id: uuid_lib.UUID, settings: Settings
+) -> uuid_lib.UUID:
+    session_id = uuid_lib.uuid4()
+    session.add(
+        UserSession(
+            id=session_id,
+            user_id=user_id,
+            expires_at=_now() + timedelta(hours=settings.session_ttl_hours),
+        )
+    )
+    return session_id
+
+
+def _set_session_cookie(response: Response, session_id: uuid_lib.UUID, settings: Settings) -> None:
+    response.set_cookie(
+        SESSION_COOKIE,
+        str(session_id),
+        max_age=settings.session_ttl_hours * 3600,
+        path="/",
+        **_cookie_params(settings),
+    )
+
+
+@router.post("/password", response_model=AuthResponse[CurrentUserView])
+async def password_login(request: Request, response: Response, body: PasswordLogin):
+    settings: Settings = request.app.state.settings
+    if settings.auth_mode != "oauth":
+        raise HTTPException(409, "当前为本地免登录模式")
+    denied = HTTPException(401, "用户名或密码错误，或账号暂不可用")
+    try:
+        async with request.app.state.sessions() as session:
+            row = (
+                await session.execute(
+                    select(PlatformUser, PasswordCredential)
+                    .join(PasswordCredential, PasswordCredential.user_id == PlatformUser.id)
+                    .where(
+                        PlatformUser.provider == "password",
+                        PlatformUser.provider_uid == body.username.lower(),
+                    )
+                    .with_for_update()
+                )
+            ).one_or_none()
+            if row is None:
+                await session.rollback()
+                await run_in_threadpool(
+                    verify_password, body.password.get_secret_value(), DUMMY_HASH
+                )
+                raise denied
+            user, credential = row
+            now = _now()
+            if user.suspended_at is not None or (
+                credential.locked_until and credential.locked_until > now
+            ):
+                raise denied
+            if not await run_in_threadpool(
+                verify_password, body.password.get_secret_value(), credential.password_hash
+            ):
+                credential.failed_attempts += 1
+                if credential.failed_attempts >= 8:
+                    credential.failed_attempts = 0
+                    credential.locked_until = now + timedelta(minutes=5)
+                await session.commit()
+                raise denied
+            credential.failed_attempts = 0
+            credential.locked_until = None
+            session_id = _new_session(session, user.id, settings)
+            await session.commit()
+    except SQLAlchemyError:
+        logger.error("password login database unavailable")
+        raise HTTPException(503, "登录服务暂不可用，请重试") from None
+    _set_session_cookie(response, session_id, settings)
+    return {"data": principal_from_user(user).as_view()}
 
 
 @router.get("/providers", response_model=AuthResponse[list[ProviderOption]])
@@ -196,27 +285,14 @@ async def callback(
             if user.suspended_at is not None:
                 await session.rollback()
                 return _state_cookie_error(settings, "suspended")
-            session_id = uuid_lib.uuid4()
-            session.add(
-                UserSession(
-                    id=session_id,
-                    user_id=user.id,
-                    expires_at=_now() + timedelta(hours=settings.session_ttl_hours),
-                )
-            )
+            session_id = _new_session(session, user.id, settings)
             await session.commit()
     except SQLAlchemyError:
         logger.exception("upsert user/session failed provider=%s", provider)
         return _state_cookie_error(settings, "oauth_failed")
 
     response = RedirectResponse(f"{settings.frontend_origin.rstrip('/')}/#console", status_code=302)
-    response.set_cookie(
-        SESSION_COOKIE,
-        str(session_id),
-        max_age=settings.session_ttl_hours * 3600,
-        path="/",
-        **_cookie_params(settings),
-    )
+    _set_session_cookie(response, session_id, settings)
     response.delete_cookie(STATE_COOKIE, path=STATE_COOKIE_PATH, **_cookie_params(settings))
     return response
 

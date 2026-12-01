@@ -120,7 +120,7 @@ export function EvaluationRuns({ runId = "", initialTarget = "", allowSubmit = f
         setDetailError("任务不存在或查询失败；已显示的状态可能过期，请勿据此重新提交。");
       }
     },
-    { enabled: Boolean(runId) && (!terminal(detail?.state || "") || Boolean(detail?.datasets?.some(d => d.execution_environment?.state === "cleanup_pending"))), intervalMs: 2000 },
+    { enabled: Boolean(runId) && (!terminal(detail?.state || "") || Boolean(detail?.job_environments?.some(job => job.environment.state === "cleanup_pending") || detail?.datasets?.some(d => d.execution_environment?.state === "cleanup_pending"))), intervalMs: 2000 },
   );
   useEffect(() => { setDetail(null); selectJob(""); setDetailError(""); setDetailTab("运行概览"); setCaseFilter(undefined); setReportEvidence(null); }, [runId]);
 
@@ -263,7 +263,7 @@ export function EvaluationRuns({ runId = "", initialTarget = "", allowSubmit = f
             <div className="detail-bottom-meta"><span data-testid="cleanup-state">资源清理：{cleanupStatus(detail.cleanup.state).label}</span>{["failed", "not_scheduled"].includes(detail.cleanup.state) && detail.report && <button disabled={busy} onClick={() => void action("cleanup")}>重试资源清理</button>}<ManagementDrawer title="任务标识与归档记录"><h3>状态记录</h3><ol>{detail.events?.map((event) => <li key={event.seq}>{time(event.created_at)} · {({ results_recovered: "结果恢复完成（未重跑）", accepted: "已接收", queued: "排队", preparing: "准备环境", running: "开始执行", aggregating: "汇总结果", completed: "执行完成", failed: "执行失败", cancelled: "取消确认", cancelling: "取消中", execution_unresolved: "结果待查证", execution_cleaned: "清理确认", execution_cleanup_pending: "等待清理" } as Record<string, string>)[event.type] || "状态变更"}</li>)}</ol><p>运行 ID：{detail.id}</p><CopyIdentifier value={detail.id} /><p>清理尝试：{detail.cleanup.attempt_count} 次</p><p data-testid="evaluation-validity">历史报告状态：{detail.report?.validity || "未归档"}</p><p>历史摘要不代表当前证据完整，成绩以报告核验结果为准。</p><pre className="snapshot" data-testid="evaluation-summary">{JSON.stringify(detail.report?.summary || {}, null, 2)}</pre></ManagementDrawer></div>
             </>
           ) : activeTab === "监控快照" ? (
-            <MonitorSnapshots key={detail.id} runId={detail.id} terminal={terminal(detail.state)} results={detail.datasets} />
+            <MonitorSnapshots key={detail.id} runId={detail.id} terminal={terminal(detail.state)} results={detail.datasets} jobs={detail.job_environments} />
           ) : <>
             <section className="run-section run-summary" aria-label="执行摘要">
               <RunProgress

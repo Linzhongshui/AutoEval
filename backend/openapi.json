@@ -3178,7 +3178,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Envelope_dict_"
+                  "$ref": "#/components/schemas/Envelope_TaskEnvironmentFields_"
                 }
               }
             }
@@ -3221,7 +3221,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Envelope_dict_"
+                  "$ref": "#/components/schemas/Envelope_TaskRoundsView_"
                 }
               }
             }
@@ -9064,6 +9064,40 @@
         ],
         "title": "Envelope[SubmittedRun]"
       },
+      "Envelope_TaskEnvironmentFields_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/TaskEnvironmentFields"
+          },
+          "request_id": {
+            "type": "string",
+            "title": "Request Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "request_id"
+        ],
+        "title": "Envelope[TaskEnvironmentFields]"
+      },
+      "Envelope_TaskRoundsView_": {
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/TaskRoundsView"
+          },
+          "request_id": {
+            "type": "string",
+            "title": "Request Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "request_id"
+        ],
+        "title": "Envelope[TaskRoundsView]"
+      },
       "Envelope_Union_ExecutorDirectory__ExecutorFileStatus__": {
         "properties": {
           "data": {
@@ -9293,6 +9327,70 @@
           "request_id"
         ],
         "title": "Envelope[list[JobAttempt]]"
+      },
+      "ExecutionEnvironmentView": {
+        "properties": {
+          "resource_id": {
+            "type": "string",
+            "title": "Resource Id"
+          },
+          "host": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Host"
+          },
+          "tool": {
+            "type": "string",
+            "title": "Tool"
+          },
+          "revision": {
+            "type": "string",
+            "title": "Revision"
+          },
+          "container_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Container Id"
+          },
+          "state": {
+            "type": "string",
+            "title": "State"
+          },
+          "host_output_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Host Output Path",
+            "description": "经核验的测评机原始输出绝对路径"
+          }
+        },
+        "type": "object",
+        "required": [
+          "resource_id",
+          "host",
+          "tool",
+          "revision",
+          "container_id",
+          "state"
+        ],
+        "title": "ExecutionEnvironmentView"
       },
       "ExecutionSpecData": {
         "properties": {
@@ -9938,6 +10036,33 @@
           "round"
         ],
         "title": "JobAttempt"
+      },
+      "JobEnvironmentView": {
+        "properties": {
+          "round": {
+            "type": "integer",
+            "title": "Round"
+          },
+          "job_id": {
+            "type": "string",
+            "title": "Job Id"
+          },
+          "dataset": {
+            "type": "string",
+            "title": "Dataset"
+          },
+          "environment": {
+            "$ref": "#/components/schemas/ExecutionEnvironmentView"
+          }
+        },
+        "type": "object",
+        "required": [
+          "round",
+          "job_id",
+          "dataset",
+          "environment"
+        ],
+        "title": "JobEnvironmentView"
       },
       "JobLogPreview": {
         "properties": {
@@ -12111,6 +12236,20 @@
         ],
         "title": "TargetInput"
       },
+      "TaskEnvironmentFields": {
+        "properties": {
+          "job_environments": {
+            "items": {
+              "$ref": "#/components/schemas/JobEnvironmentView"
+            },
+            "type": "array",
+            "title": "Job Environments"
+          }
+        },
+        "additionalProperties": true,
+        "type": "object",
+        "title": "TaskEnvironmentFields"
+      },
       "TaskInput": {
         "properties": {
           "concurrency": {
@@ -12289,6 +12428,22 @@
           "sample_count"
         ],
         "title": "TaskListItem"
+      },
+      "TaskRoundsView": {
+        "properties": {
+          "rounds": {
+            "items": {
+              "$ref": "#/components/schemas/TaskEnvironmentFields"
+            },
+            "type": "array",
+            "title": "Rounds"
+          }
+        },
+        "type": "object",
+        "required": [
+          "rounds"
+        ],
+        "title": "TaskRoundsView"
       },
       "TaskSelection": {
         "properties": {

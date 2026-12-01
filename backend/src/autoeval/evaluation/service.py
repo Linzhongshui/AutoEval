@@ -11,7 +11,13 @@ from autoeval.evaluation.inputs import manifest_dataset_matches as manifest_data
 from autoeval.evaluation.inputs import resolve_inputs as resolve_inputs
 from autoeval.evaluation.inputs import selection_identity as selection_identity
 from autoeval.evaluation.inputs import target_data as target_data
-from autoeval.evaluation.models import DatasetExecution, DatasetExecutionEnvironment
+from autoeval.evaluation.models import (
+    DatasetExecution,
+    DatasetExecutionEnvironment,
+    ExecutionRound,
+    ExecutionShard,
+    ExecutionShardEnvironment,
+)
 from autoeval.evaluation.resource_allocation import acquire as acquire
 from autoeval.evaluation.resource_allocation import demand_for as demand_for
 from autoeval.evaluation.resource_allocation import fits as fits
@@ -35,6 +41,7 @@ def child_environment_view(child, environment, hosts):
     return {
         "resource_id": resource_id,
         "host": hosts.get(resource_id),
+        "host_output_path": environment.host_output_path if environment else None,
         "tool": template["family"],
         "revision": template["revision"],
         "container_id": environment.container_id[:12]
@@ -44,6 +51,49 @@ def child_environment_view(child, environment, hosts):
         if environment
         else ("waiting_capacity" if child.state == "pending" else "not_created"),
     }
+
+
+async def load_execution_jobs(session, run_id):
+    """Return the SSH identity and recorded mount for every execution attempt."""
+    from autoeval.resources.models import SSHResourceBinding
+
+    first = await session.execute(
+        select(DatasetExecution, DatasetExecutionEnvironment)
+        .outerjoin(DatasetExecutionEnvironment)
+        .where(DatasetExecution.run_id == run_id)
+        .order_by(DatasetExecution.task_id)
+    )
+    later = await session.execute(
+        select(ExecutionRound.number, ExecutionShard, ExecutionShardEnvironment)
+        .select_from(ExecutionRound)
+        .join(ExecutionShard, ExecutionShard.round_id == ExecutionRound.id)
+        .outerjoin(ExecutionShardEnvironment, ExecutionShardEnvironment.shard_id == ExecutionShard.id)
+        .where(ExecutionRound.run_id == run_id)
+        .order_by(ExecutionRound.number, ExecutionShard.position)
+    )
+    children = list(first)
+    jobs = [(1, child, env) for child, env in children] + list(later)
+    resources = {
+        env.resource_id if env else child.payload["assigned_resource_id"]
+        for _, child, env in jobs if env or child.payload.get("execution_template")
+    }
+    hosts = {
+        str(identifier): host for identifier, host in await session.execute(
+            select(SSHResourceBinding.id, SSHResourceBinding.host)
+            .where(SSHResourceBinding.id.in_(resources))
+        )
+    } if resources else {}
+    environments = [
+        {
+            "round": number,
+            "job_id": str(child.id),
+            "dataset": child.payload["dataset"],
+            "environment": view,
+        }
+        for number, child, env in jobs
+        if (view := child_environment_view(child, env, hosts))
+    ]
+    return [child for child, _ in children], environments
 
 
 async def planned_run_detail(sessions, run_id):
@@ -56,9 +106,6 @@ async def planned_run_detail(sessions, run_id):
         if not run or run.trigger_scope != "local-operator:orchestration":
             raise HTTPException(404, "Planned run not found")
         snapshot = await session.scalar(select(RunSnapshot).where(RunSnapshot.run_id == run_id))
-        children = list(
-            await session.scalars(select(DatasetExecution).where(DatasetExecution.run_id == run_id))
-        )
         reports = list(
             await session.scalars(
                 select(PlanningArtifact)
@@ -72,30 +119,14 @@ async def planned_run_detail(sessions, run_id):
         report_id = await session.scalar(
             select(EvaluationReport.id).where(EvaluationReport.run_id == run_id, EvaluationReport.is_current)
         )
-        environments = {
-            row.dataset_execution_id: row
-            for row in await session.scalars(
-                select(DatasetExecutionEnvironment).where(
-                    DatasetExecutionEnvironment.dataset_execution_id.in_([c.id for c in children])
-                )
-            )
+        children, job_environments = await load_execution_jobs(session, run_id)
+        order = {
+            task["task_id"]: index
+            for index, task in enumerate(snapshot.canonical_body.get("inputs", {}).get("tasks", []))
         }
-        from autoeval.resources.models import SSHResourceBinding
+        children.sort(key=lambda child: order.get(child.task_id, len(order)))
+        initial = {job["job_id"]: job for job in job_environments if job["round"] == 1}
 
-        resource_ids = {row.resource_id for row in environments.values()}
-        resource_ids.update(
-            child.payload["assigned_resource_id"]
-            for child in children
-            if child.payload.get("execution_template")
-        )
-        hosts = {
-            str(identifier): host
-            for identifier, host in await session.execute(
-                select(SSHResourceBinding.id, SSHResourceBinding.host).where(
-                    SSHResourceBinding.id.in_(resource_ids)
-                )
-            )
-        }
         from autoeval.evaluation.orchestration import child_view
 
         return {
@@ -103,15 +134,14 @@ async def planned_run_detail(sessions, run_id):
             "id": str(run.id),
             "state": run.state,
             "estimate": snapshot.canonical_body.get("estimate"),
+            "job_environments": job_environments,
             "datasets": [
                 {
                     **child_view(child),
                     "selected_cases": len(child.payload.get("samples", []))
                     if "samples" in child.payload
                     else None,
-                    "execution_environment": child_environment_view(
-                        child, environments.get(child.id), hosts
-                    ),
+                    "execution_environment": initial.get(str(child.id), {}).get("environment"),
                 }
                 for child in children
             ],

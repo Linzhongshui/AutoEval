@@ -12,6 +12,7 @@ import stat
 import uuid
 from pathlib import Path, PurePosixPath
 
+from autoeval.planning import output_mount
 from autoeval.planning.debug_storage import ROOT as ARTIFACT_ROOT
 from autoeval.planning.debug_storage import storage_preflight, verify_store
 from autoeval.resources import ResourceBinding
@@ -80,7 +81,7 @@ async def read_container_progress(adapter, job):
     )
     value = json.loads(raw)
     if value.get("stage") == "tool_running" and not value.get("source"):
-        script = """import json, sys
+        script = """import json, os, sys
 from pathlib import Path
 from datetime import datetime, timezone
 
@@ -94,8 +95,9 @@ contract = spec.get('harbor_dispatch_contract') or {}
 expected = set(contract.get('case_ids', []))
 aliases = contract.get('aliases', {})
 done = set()
-for path in (root / 'output').rglob('result.json'):
-    if path.is_symlink() or not path.resolve().is_relative_to(root.resolve()):
+output = Path(os.environ.get('AE_JOB_OUTPUT_DIR', root / 'output'))
+for path in output.rglob('result.json'):
+    if path.is_symlink() or not path.resolve().is_relative_to(output.resolve()):
         continue
     try:
         if not path.is_file() or path.stat().st_size > 2097152:
@@ -317,7 +319,7 @@ print(json.dumps({'content': raw.decode('utf-8', errors='replace'), 'truncated':
     async def performance_result(self, job, kind):
         key = str(uuid.UUID(job.submission_key))
         root = await self.job_root(key)
-        output = f"{root}/{key}/output"
+        output = getattr(self, "host_output_path", None) or f"{root}/{key}/output"
         parsed = await self._read_staged_json(key, [
             "docker", "exec", self.container_id, "python3", self.remote_dir + "/performance_adapter.py", output, kind
         ])
@@ -610,6 +612,10 @@ class RecordedContainerMissing(ValueError):
 class IsolatedPlanningContainer(PlanningRemoteContainer):
     """An execution container whose Docker identity is scoped to one subtask."""
 
+    host_output_path = None
+    output_probe = False
+    output_prepared = False
+
     def __init__(self, connection, owner, template):
         self.owner = str(__import__("uuid").UUID(str(owner)))
         self.template = template
@@ -664,7 +670,7 @@ else:
             or row["Image"] != self.image_id
             or (row["Config"]["Labels"] or {}).get("autoeval.dataset_execution") != self.owner
         ):
-            raise ValueError("Task container ownership mismatch")
+            raise NodeEnvironmentUnavailable("Task container ownership mismatch")
         return row
 
     def _ensure(self):
@@ -686,6 +692,25 @@ else:
                     "--label", "autoeval.dataset_execution=" + self.owner,
                     "--workdir", "/tmp",
                 ]
+                if self.host_output_path:
+                    path = self.host_output_path
+                    try:
+                        identity = self.control.command(
+                            client, output_mount.host_command(path, "prepare")
+                        ).decode().strip()
+                    except RuntimeError as exc:
+                        raise NodeEnvironmentUnavailable("output_directory_unavailable") from exc
+                    if identity in {"output_root_missing", "output_directory_not_writable",
+                                    "output_directory_ownership_conflict"}:
+                        raise NodeEnvironmentUnavailable(identity)
+                    uid_gid = identity.split(":")
+                    if len(uid_gid) != 2 or not all(i.isdecimal() for i in uid_gid):
+                        raise NodeEnvironmentUnavailable("output_directory_unavailable")
+                    self.output_prepared = True
+                    argv += ["--mount", f"type=bind,src={path},dst={path}",
+                             "--env", "AE_JOB_OUTPUT_DIR=" + path]
+                    if self.template["family"] != "harbor" or self.template.get("rootless_docker_helper"):
+                        argv += ["--user", identity, "--env", "HOME=/tmp"]
                 for mount in self.template.get("readonly_mounts", []):
                     source, target = readonly_mount_paths(mount)
                     argv += ["--mount", f"type=bind,src={source},dst={target},readonly"]
@@ -709,10 +734,9 @@ else:
                         if self.template.get("shared_trial_workdir"):
                             identity = self._shared_workdir_command(client, "ensure")
                             path = self.shared_workdir
-                            argv += [
-                                "--user", identity, "--env", "HOME=/tmp",
-                                "--mount", f"type=bind,src={path},dst={path}",
-                            ]
+                            if not self.host_output_path:
+                                argv += ["--user", identity, "--env", "HOME=/tmp"]
+                            argv += ["--mount", f"type=bind,src={path},dst={path}"]
                         argv += [
                             "--mount", f"type=bind,src={socket},dst=/tmp/autoeval-docker.sock,readonly",
                             "--entrypoint", "/bin/sh", self.image_id, "-c", "exec sleep infinity",
@@ -728,12 +752,24 @@ else:
                 row = self._find(client)
                 if row is None:
                     raise RuntimeError("Task container creation could not be confirmed")
+            if self.host_output_path and not output_mount.matches_mount(row, self.host_output_path):
+                raise NodeEnvironmentUnavailable("output_mount_mismatch")
             if row["State"]["Status"] == "created":
                 self.control.command(client, ["docker", "start", row["Id"]])
             elif not row["State"]["Running"]:
                 raise ValueError("Task container stopped")
             self.container_id = row["Id"]
             self.expected_container_id = row["Id"]
+            if self.host_output_path:
+                script = ("import os, sys, tempfile; "
+                          "f = tempfile.TemporaryFile(dir=sys.argv[1]); "
+                          "f.write(b'output'); f.flush(); os.fsync(f.fileno()); "
+                          "f.seek(0); assert f.read() == b'output'")
+                try:
+                    self.control.command(client, ["docker", "exec", row["Id"],
+                                                  "python3", "-c", script, self.host_output_path])
+                except RuntimeError as exc:
+                    raise NodeEnvironmentUnavailable("output_directory_not_writable") from exc
             return row["Id"]
 
     async def ensure(self):
@@ -820,6 +856,8 @@ finally:
             raise RecordedContainerMissing("Previously recorded task container is missing")
         if not row or not row["State"]["Running"]:
             raise ValueError("Owned task container is unavailable")
+        if self.host_output_path and not output_mount.matches_mount(row, self.host_output_path):
+            raise NodeEnvironmentUnavailable("output_mount_mismatch")
         self.container_id = row["Id"]
         if spec.get("kind") != "framework_smoke":
             validate_spec(spec)
@@ -848,6 +886,8 @@ finally:
         with self.control.connect() as client:
             row = self._find(client)
             if row:
+                if self.host_output_path and not output_mount.matches_mount(row, self.host_output_path):
+                    raise NodeEnvironmentUnavailable("output_mount_mismatch")
                 self.control.command(client, ["docker", "rm", "-fv", row["Id"]])
             if self._find(client) is not None:
                 return False
@@ -855,6 +895,8 @@ finally:
                 self.control.command(client, [helper, "remove", self.owner])
                 if self.template.get("shared_trial_workdir"):
                     self._shared_workdir_command(client, "remove")
+            if self.output_probe and (row or self.output_prepared):
+                self.control.command(client, output_mount.host_command(self.host_output_path, "remove-probe"))
             return True
 
     async def remove(self):

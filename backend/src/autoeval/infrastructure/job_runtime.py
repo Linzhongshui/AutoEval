@@ -141,6 +141,7 @@ def child(folder):
             )
             try:
                 if not result_path.exists() and spec.get("kind") == "adaptor":
+                    from performance_adapter import job_output_dir
                     from planning_runtime import (
                         attach_harbor_evidence,
                         collect_terminal_harbor_trials,
@@ -154,7 +155,7 @@ def child(folder):
                     ]
                     if not isinstance(credential, str):
                         raise ValueError("Credential unavailable for result validation")
-                    output = folder / "output"
+                    output = job_output_dir(folder)
                     captured = {}
                     if outputs := job_outputs(folder, credential):
                         captured["job_outputs"] = outputs

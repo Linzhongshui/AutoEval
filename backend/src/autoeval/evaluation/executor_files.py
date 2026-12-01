@@ -278,6 +278,9 @@ async def read_isolated(session, settings, job, query):
     adapter = await isolated_transport(
         session, settings, env.resource_id, job.id, env.template, container_id=env.container_id
     )
+    adapter.host_output_path = env.host_output_path
+    if env.host_output_path:
+        query = {**query, "output_mount": env.host_output_path}
     await adapter.validate({"kind": "framework_smoke"})
     root = await adapter.job_root(str(job.id))
     if query["view"] == "download":

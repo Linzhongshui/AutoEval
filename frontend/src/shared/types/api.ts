@@ -2861,6 +2861,18 @@ export interface components {
             /** Request Id */
             request_id: string;
         };
+        /** Envelope[TaskEnvironmentFields] */
+        Envelope_TaskEnvironmentFields_: {
+            data: components["schemas"]["TaskEnvironmentFields"];
+            /** Request Id */
+            request_id: string;
+        };
+        /** Envelope[TaskRoundsView] */
+        Envelope_TaskRoundsView_: {
+            data: components["schemas"]["TaskRoundsView"];
+            /** Request Id */
+            request_id: string;
+        };
         /** Envelope[Union[ExecutorDirectory, ExecutorFileStatus]] */
         Envelope_Union_ExecutorDirectory__ExecutorFileStatus__: {
             /** Data */
@@ -2931,6 +2943,26 @@ export interface components {
             data: components["schemas"]["JobAttempt"][];
             /** Request Id */
             request_id: string;
+        };
+        /** ExecutionEnvironmentView */
+        ExecutionEnvironmentView: {
+            /** Resource Id */
+            resource_id: string;
+            /** Host */
+            host: string | null;
+            /** Tool */
+            tool: string;
+            /** Revision */
+            revision: string;
+            /** Container Id */
+            container_id: string | null;
+            /** State */
+            state: string;
+            /**
+             * Host Output Path
+             * @description 经核验的测评机原始输出绝对路径
+             */
+            host_output_path?: string | null;
         };
         /** ExecutionSpecData */
         ExecutionSpecData: {
@@ -3168,6 +3200,16 @@ export interface components {
             round: number;
             /** State */
             state?: string | null;
+        };
+        /** JobEnvironmentView */
+        JobEnvironmentView: {
+            /** Round */
+            round: number;
+            /** Job Id */
+            job_id: string;
+            /** Dataset */
+            dataset: string;
+            environment: components["schemas"]["ExecutionEnvironmentView"];
         };
         /** JobLogPreview */
         JobLogPreview: {
@@ -3970,6 +4012,13 @@ export interface components {
             /** Credential Ref */
             credential_ref?: string | null;
         };
+        /** TaskEnvironmentFields */
+        TaskEnvironmentFields: {
+            /** Job Environments */
+            job_environments?: components["schemas"]["JobEnvironmentView"][];
+        } & {
+            [key: string]: unknown;
+        };
         /** TaskInput */
         TaskInput: {
             /** Concurrency */
@@ -4033,6 +4082,11 @@ export interface components {
              * @default false
              */
             follow_up_enabled: boolean;
+        };
+        /** TaskRoundsView */
+        TaskRoundsView: {
+            /** Rounds */
+            rounds: components["schemas"]["TaskEnvironmentFields"][];
         };
         /** TaskSelection */
         TaskSelection: {
@@ -6211,7 +6265,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Envelope_dict_"];
+                    "application/json": components["schemas"]["Envelope_TaskEnvironmentFields_"];
                 };
             };
             /** @description Validation Error */
@@ -6242,7 +6296,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Envelope_dict_"];
+                    "application/json": components["schemas"]["Envelope_TaskRoundsView_"];
                 };
             };
             /** @description Validation Error */

@@ -46,6 +46,7 @@ async def reclaim_child(sessions, settings, owner, *, model=DatasetExecutionEnvi
                     row.template,
                     container_id=row.container_id,
                 )
+                adapter.host_output_path = row.host_output_path
                 removed = await adapter.remove()
             except (OSError, RuntimeError, ValueError):
                 log.warning("Isolated cleanup deferred for child %s", owner)

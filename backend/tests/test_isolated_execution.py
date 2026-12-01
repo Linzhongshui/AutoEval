@@ -173,7 +173,8 @@ async def test_failed_removal_retains_lease_until_reconciled(monkeypatch, enviro
 
     owner = uuid4()
     row = SimpleNamespace(
-        resource_id=uuid4(), template={}, state="cleanup_pending", container_id=None
+        resource_id=uuid4(), template={}, state="cleanup_pending", container_id=None,
+        host_output_path=None,
     )
     remove = AsyncMock(side_effect=[OSError("SSH disconnected"), True])
     release = AsyncMock()

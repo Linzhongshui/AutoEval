@@ -20,6 +20,16 @@ CORPORA = {
 }
 
 
+def job_output_dir(folder):
+    path = os.environ.get("AE_JOB_OUTPUT_DIR")
+    if not path:
+        return folder / "output"
+    directory = Path(path)
+    if directory.parent.parent != Path("/data/autoeval/outputs") or directory.name != folder.name:
+        raise ValueError("Output mount belongs to another job")
+    return directory
+
+
 def adapter_digest():
     files = [Path(__file__), Path(__file__).with_name("performance_model.py")]
     return hashlib.sha256(
@@ -31,7 +41,7 @@ def arguments(params, folder, *, dry_run=False):
     # The native chat model appends v1/chat/completions itself.
     url = params["url"].rstrip("/").removesuffix("/v1")
     command = [sys.executable, "-m", "ais_bench.benchmark.cli.main"]
-    output = str(folder / "output")
+    output = str(folder / "output" if dry_run else job_output_dir(folder))
     if params["kind"] == "agentx":
         levels = params["concurrency"]
         command += [
@@ -105,7 +115,7 @@ def check_environment(params):
 
         with tempfile.TemporaryDirectory() as directory:
             folder = Path(directory)
-            arguments(params, folder)
+            arguments(params, folder, dry_run=True)
             Config.fromfile(str(folder / "inference.py"))
     else:
         subprocess.run(
@@ -164,7 +174,7 @@ def execute(params, folder, key):
         temporary = folder / "progress.tmp"
         temporary.write_text(json.dumps(observation))
         temporary.replace(folder / "progress.json")
-        output = folder / "output"
+        output = job_output_dir(folder)
 
         def publish():
             if next(output.glob("*/performances/*/*_summary.csv"), None) or next(

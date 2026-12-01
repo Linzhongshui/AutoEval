@@ -12,6 +12,32 @@ def open_run(page, url):
     page.goto(url + "/#run/fixture-run")
 
 
+def test_host_output_paths_survive_cleanup_and_distinguish_jobs(browser_page):
+    page, url, _ = browser_page
+    page.context.grant_permissions(["clipboard-read", "clipboard-write"], origin=url)
+    page.add_init_script(FIXTURE.read_text(encoding="utf-8") + """
+        const env = {resource_id:'node',host:'fixture-node',tool:'aisbench',revision:'rev',
+          container_id:'123456789abc',state:'running'};
+        window.detail.datasets = [{id:'first',dataset:'GPQA',state:'running',execution_environment:env}];
+        window.detail.job_environments = [1,2,3].map(round => ({
+          round, job_id:'child-'+round, dataset:'GPQA', environment:{...env,
+            host_output_path:round === 1 ? null : '/data/autoeval/outputs/test/child-'+round}
+        }));
+    """)
+    page.goto(url + "/#run/fixture-run")
+    page.get_by_role("button", name="监控快照", exact=True).click()
+    expect(page.get_by_text("未记录", exact=True).first).to_be_visible()
+    path = "/data/autoeval/outputs/test/child-3"
+    expect(page.get_by_text(path, exact=True)).to_be_visible()
+    page.evaluate("""() => {
+        window.detail.job_environments.forEach(job => job.environment.state='cleaned');
+        window.detail.state='completed';
+    }""")
+    expect(page.get_by_text("已回收", exact=True)).to_have_count(3)
+    page.get_by_role("button", name="复制路径").last.click()
+    assert page.evaluate("navigator.clipboard.readText()") == path
+
+
 def test_monitor_loading_is_not_reported_as_not_collected(browser_page):
     page, url, _ = browser_page
     page.add_init_script(path=FIXTURE)

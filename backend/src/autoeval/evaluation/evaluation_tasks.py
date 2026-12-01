@@ -17,6 +17,7 @@ from autoeval.evaluation.service import (
     evaluation_retry_cleanup,
     evaluation_run_detail,
     evaluation_run_report,
+    load_execution_jobs,
     planned_run_detail,
     planned_run_report,
 )
@@ -370,7 +371,33 @@ async def list_tasks(
         }
 
 
-@router.get("/{run_id}", response_model=Envelope[dict])
+class ExecutionEnvironmentView(BaseModel):
+    resource_id: str
+    host: str | None
+    tool: str
+    revision: str
+    container_id: str | None
+    state: str
+    host_output_path: str | None = Field(default=None, description="经核验的测评机原始输出绝对路径")
+
+
+class JobEnvironmentView(BaseModel):
+    round: int
+    job_id: str
+    dataset: str
+    environment: ExecutionEnvironmentView
+
+
+class TaskEnvironmentFields(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    job_environments: list[JobEnvironmentView] = Field(default_factory=list)
+
+
+class TaskRoundsView(BaseModel):
+    rounds: list[TaskEnvironmentFields]
+
+
+@router.get("/{run_id}", response_model=Envelope[TaskEnvironmentFields], response_model_exclude_unset=True)
 async def task_detail(run_id: uuid.UUID, request: Request):
     sessions = request.app.state.sessions
     async with sessions() as session:
@@ -385,7 +412,8 @@ async def task_detail(run_id: uuid.UUID, request: Request):
         )
         extra = await planned_run_detail(sessions, run_id)
         data.update(
-            datasets=extra["datasets"], estimate=extra["estimate"], dataset_report=extra["report"]
+            datasets=extra["datasets"], estimate=extra["estimate"], dataset_report=extra["report"],
+            job_environments=extra["job_environments"],
         )
         async with sessions() as session:
             frozen = await session.scalar(select(RunSnapshot).where(RunSnapshot.run_id == run_id))
@@ -504,7 +532,7 @@ async def project_follow_up_detail(session, run_id, data, tasks):
         data["dataset_report"] = {"round": current.number, "report_id": str(report.id)}
 
 
-@router.get("/{run_id}/rounds", response_model=Envelope[dict])
+@router.get("/{run_id}/rounds", response_model=Envelope[TaskRoundsView])
 async def task_rounds(run_id: uuid.UUID, request: Request):
     async with request.app.state.sessions() as session:
         run = await session.get(EvaluationRun, run_id)
@@ -564,6 +592,9 @@ async def task_rounds(run_id: uuid.UUID, request: Request):
             }
             for row in rounds
         )
+        _, jobs = await load_execution_jobs(session, run_id)
+        for item in data:
+            item["job_environments"] = [job for job in jobs if job["round"] == item["number"]]
     return envelope({"rounds": data}, request)
 
 

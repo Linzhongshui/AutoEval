@@ -6,6 +6,30 @@ import math
 import re
 from pathlib import PurePosixPath
 
+DEEPSWE_APPLY_FAILED = "DEEPSWE_VERIFIER_APPLY_FAILED"
+
+
+def deepswe_apply_failed(case):
+    """Look for an explicit verifier marker in the scoring files attached to this trial."""
+    artifact = case.get("harbor_artifact")
+    files = artifact.get("files") if isinstance(artifact, dict) else None
+    if not isinstance(files, dict):
+        return False
+    for path in ("verifier/reward.json", "result.json"):
+        content = files.get(path)
+        if not isinstance(content, str):
+            continue
+        try:
+            reward = json.loads(content)
+        except ValueError:
+            continue
+        if path == "result.json" and isinstance(reward, dict):
+            verifier = reward.get("verifier_result")
+            reward = verifier.get("rewards") if isinstance(verifier, dict) else None
+        if isinstance(reward, dict) and reward.get("apply_failed") == 1:
+            return True
+    return False
+
 
 def allowed_result_datasets(dataset, config):
     params = config["params"]

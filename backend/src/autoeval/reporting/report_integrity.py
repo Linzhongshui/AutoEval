@@ -105,7 +105,11 @@ async def verified_report_body(settings, report, run, snapshot, *, verify_perfor
                     )
                     follow_up = (getattr(report, "version", None) or 1) > 1
                     if scored_summary(
-                        canonical_manifest(raw), task, require_attempt_group=follow_up
+                        canonical_manifest(raw),
+                        task,
+                        require_attempt_group=follow_up,
+                        # Replay the scoring semantics used when the immutable report was built.
+                        legacy_deepswe_scores="verifier_apply_failed_attempts" not in d["summary"],
                     ) != d["summary"]:
                         return "invalid", None
                     if follow_up and (

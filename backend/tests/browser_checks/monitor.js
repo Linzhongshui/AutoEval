@@ -32,7 +32,9 @@
     let status = 200;
     let total;
     let next = null;
-    if (url.pathname === '/api/autoeval/v1/runs/fixture-run/monitor') {
+    if (url.pathname === '/api/autoeval/v1/auth/me') {
+      data = { id: 'fixture-user', provider: 'local', login: 'fixture', display_name: 'Fixture', email: null, avatar_url: null, role: 'regular' };
+    } else if (url.pathname === '/api/autoeval/v1/runs/fixture-run/monitor') {
       window.monitorCalls += 1;
       if (window.monitorDelay) await new Promise(resolve => setTimeout(resolve, window.monitorDelay));
       data = window.monitor;

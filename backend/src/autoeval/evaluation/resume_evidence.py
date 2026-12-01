@@ -12,6 +12,7 @@ from sqlalchemy import select
 
 from autoeval.catalog.datasets import read_manifest
 from autoeval.reporting.models import CaseExecutionRecord
+from autoeval.reporting.result_identity import deepswe_apply_failed
 
 
 @dataclass(frozen=True)
@@ -54,6 +55,10 @@ async def observe_archived_attempt(settings, record) -> AttemptObservation:
         or body.get("status") != expected_status
     ):
         return AttemptObservation(identifier, record.state, "unavailable", None)
+    # Older archives may contain a successful adapter zero for an untested patch.
+    raw = body.get("raw")
+    if record.dataset_key == "DeepSWE" and isinstance(raw, dict) and deepswe_apply_failed(raw):
+        return AttemptObservation(identifier, "failed", "verified", None)
     score = body.get("score")
     return AttemptObservation(
         identifier, record.state, "verified", score if type(score) in (int, float) else None
@@ -95,6 +100,8 @@ async def verify_confirmed_reuse(session, settings, round_row):
                 raise ConfirmedEvidenceChanged("Confirmed reuse evidence was lost")
             if observation.evidence_status != "verified":
                 raise ValueError("Confirmed reuse evidence is not available")
+            if observation.state != "succeeded" or observation.score is None:
+                raise ConfirmedEvidenceChanged("Confirmed attempt no longer has a reusable score")
 
 
 def terminal_attempt_group(records, expected_attempts):

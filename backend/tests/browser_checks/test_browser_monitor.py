@@ -162,6 +162,18 @@ def test_terminal_overview_uses_saved_last_observation_without_monitor_counts(br
     expect(page.get_by_text("最后观测样本 2 / 5（已过期）", exact=True)).to_be_visible()
 
 
+def test_case_list_explains_deepswe_verifier_failure(browser_page):
+    page, url, _ = browser_page
+    page.add_init_script(FIXTURE.read_text(encoding="utf-8") + """
+        Object.assign(window.cases[0], {dataset_key: 'DeepSWE', error_code: 'DEEPSWE_VERIFIER_APPLY_FAILED'});
+        window.cases[0].tool_metadata.score = null;
+    """)
+    page.goto(url + "/#run/fixture-run")
+    row = page.get_by_role("row").filter(has_text="评分无效：验证器未能应用补丁")
+    expect(row).to_contain_text("执行失败")
+    expect(row).to_contain_text("未提供评分")
+
+
 def test_case_list_refreshes_when_running_task_completes(browser_page):
     page, url, _ = browser_page
     page.add_init_script(FIXTURE.read_text(encoding="utf-8") + "\nwindow.savedCases=window.cases;window.cases=[];window.detail.report=null")

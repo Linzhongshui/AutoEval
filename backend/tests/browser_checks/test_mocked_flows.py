@@ -257,6 +257,8 @@ def test_dataset_parallel_strategy_and_summary(browser_page):
 def test_task_detail_shows_frozen_dataset_strategy(browser_page, snapshot, label):
     page, url, _ = browser_page
     page.route("**/api/**", lambda route: route.fulfill(json={"data": [], "next_offset": None}))
+    user = {"login": "tester", "display_name": "Tester", "role": "admin", "provider": "local"}
+    page.route("**/auth/me", lambda route: route.fulfill(json={"data": user}))
     task = {
         "id": "strategy-task",
         "state": "accepted",

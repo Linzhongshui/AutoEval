@@ -107,14 +107,27 @@
 }
 .breadcrumb {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
   align-items: center;
-  gap: 12px;
+  gap: 6px 18px;
   color: #697089;
   font-size: 13px;
-  min-height: 26px;
+  min-height: 32px;
+  margin-bottom: 12px;
 }
-.breadcrumb > .badge {
-  margin-left: auto;
+.breadcrumb-context, .breadcrumb-context nav, .workspace-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.breadcrumb-context, .workspace-actions { flex-wrap: wrap; }
+.breadcrumb-context nav { gap: 6px; }
+.breadcrumb-context a:hover { color: var(--primary); text-decoration: underline; }
+.breadcrumb-context [aria-current="page"] { color: #333a50; font-weight: 600; }
+.workspace-actions > .link {
+  flex: none;
 }
 .breadcrumb button {
   padding: 0;

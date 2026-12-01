@@ -255,22 +255,24 @@ export function App() {
       <main className="main">
         <BackendConnection onExecutorFilesEnabled={setExecutorFilesEnabled} onWorkbenchEnabled={setWorkbenchEnabled} />
         <div className="breadcrumb">
-          {page.startsWith("report/") ? (
-            <button onClick={() => go("reports")}>报告管理</button>
-          ) : page.startsWith("run/") ? (
-            <button onClick={() => go("tasks")}>任务管理</button>
-          ) : (
-            <span>AutoEval</span>
-          )}
-          <ChevronRight size={14} />
-          <span>{title}</span>
-          {user && (
-            <>
-              <span className="breadcrumb-spacer" />
-              <UserArea user={user} onLoggedOut={refresh} notify={setToast} />
-            </>
-          )}
-          <AppearanceSettings />
+          <div className="breadcrumb-context">
+            <nav aria-label="面包屑">
+              {page.startsWith("report/") ? (
+                <a href="#reports">报告管理</a>
+              ) : page.startsWith("run/") ? (
+                <a href="#tasks">任务管理</a>
+              ) : (
+                <span>AutoEval</span>
+              )}
+              <ChevronRight size={14} aria-hidden="true" />
+              <span aria-current="page">{title}</span>
+            </nav>
+            <Badge>单工作空间</Badge>
+          </div>
+          <div className="workspace-actions">
+            {user && <UserArea user={user} onLoggedOut={refresh} notify={setToast} />}
+            <AppearanceSettings />
+          </div>
         </div>
         {!page.startsWith("run/") && <header className="page-heading">
           <div>

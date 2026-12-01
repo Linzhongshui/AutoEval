@@ -13,11 +13,14 @@ from typing import Any, Literal
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 from sqlalchemy import delete, func, or_, select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import SQLAlchemyError
+from starlette.concurrency import run_in_threadpool
 
 from autoeval.identity.guards import Principal, require_admin
-from autoeval.identity.models import PlatformUser, UserSession
-from autoeval.identity.schemas import AdminConfigView, AdminUserView
+from autoeval.identity.models import PasswordCredential, PlatformUser, UserSession
+from autoeval.identity.passwords import hash_password
+from autoeval.identity.schemas import AdminConfigView, AdminUserView, CreatePasswordUser
 from autoeval.infrastructure.audit import record_audit
 from autoeval.infrastructure.config import Settings
 from autoeval.infrastructure.platform_config import (
@@ -133,6 +136,44 @@ async def list_users(
         "next_offset": offset + limit if len(rows) > limit else None,
         "request_id": request.state.request_id,
     }
+
+
+@router.post("/users", status_code=201, response_model=Envelope[AdminUserView])
+async def create_password_user(
+    request: Request, body: CreatePasswordUser, principal: Principal = ADMIN_GUARD
+):
+    encoded = await run_in_threadpool(hash_password, body.password.get_secret_value())
+    try:
+        async with request.app.state.sessions() as session:
+            user = await session.scalar(
+                insert(PlatformUser)
+                .values(
+                    provider="password",
+                    provider_uid=body.username.lower(),
+                    login=body.username,
+                    display_name=body.username,
+                    role="regular",
+                )
+                .on_conflict_do_nothing(constraint="uq_platform_user_provider_uid")
+                .returning(PlatformUser)
+            )
+            if user is None:
+                raise HTTPException(409, "用户名已被使用")
+            session.add(PasswordCredential(user_id=user.id, password_hash=encoded))
+            _audit(
+                request,
+                session,
+                principal,
+                action="user.create",
+                resource_id=str(user.id),
+                resource_type="platform_user",
+                details={"login": user.login, "provider": "password"},
+            )
+            await session.commit()
+    except SQLAlchemyError:
+        logger.error("create password user failed")
+        raise HTTPException(503, "账号创建失败，请重试") from None
+    return {"data": _user_view(user), "request_id": request.state.request_id}
 
 
 class UserPatch(BaseModel):

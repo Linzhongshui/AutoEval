@@ -21,11 +21,21 @@ class PlatformUser(Record, Base):
     suspended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     __table_args__ = (
         UniqueConstraint("provider", "provider_uid", name="uq_platform_user_provider_uid"),
-        CheckConstraint("provider IN ('github','gitcode')", name="ck_platform_user_provider"),
         CheckConstraint(
-            "role IN ('superadmin','admin','regular')", name="ck_platform_user_role"
+            "provider IN ('github','gitcode','password')", name="ck_platform_user_provider"
         ),
+        CheckConstraint("role IN ('superadmin','admin','regular')", name="ck_platform_user_role"),
     )
+
+
+class PasswordCredential(Base):
+    __tablename__ = "password_credential"
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("platform_user.id", ondelete="CASCADE"), primary_key=True
+    )
+    password_hash: Mapped[str] = mapped_column(String(200))
+    failed_attempts: Mapped[int] = mapped_column(server_default="0")
+    locked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class OAuthState(Base):

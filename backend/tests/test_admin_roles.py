@@ -1,5 +1,6 @@
 """R08 admin endpoints: user administration, config management and audit trails."""
 
+import secrets
 import uuid as uuid_lib
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
@@ -8,7 +9,7 @@ import httpx
 from sqlalchemy import delete, select
 
 from autoeval.entrypoints.api import create_app
-from autoeval.identity.models import PlatformUser, UserSession
+from autoeval.identity.models import PasswordCredential, PlatformUser, UserSession
 from autoeval.infrastructure.audit import AuditEvent
 from autoeval.infrastructure.config import Settings
 from autoeval.infrastructure.db import create_database
@@ -112,6 +113,75 @@ async def test_admin_users_regular_forbidden_live(isolated_database_url):
     finally:
         await _cleanup_user(sessions, user.id)
         await engine.dispose()
+
+
+async def test_admin_provisions_password_user_and_session_lifecycle(isolated_database_url):
+    app = _make_app(_settings(auth_mode="oauth", database_url=isolated_database_url))
+    sessions = app.state.sessions
+    admin, admin_id = await _make_user(sessions, "admin")
+    name = f"Member-{uuid_lib.uuid4().hex[:8]}"
+    credentials = {"username": name, "password": secrets.token_urlsafe(22)}
+    prefix = "/api/autoeval/v1"
+    created_id = None
+    transport = httpx.ASGITransport(app=app)
+    try:
+        async with (
+            httpx.AsyncClient(
+                transport=transport, base_url="http://test", cookies={"ae_session": str(admin_id)}
+            ) as manager,
+            httpx.AsyncClient(transport=transport, base_url="http://test") as member,
+        ):
+            users, login = f"{prefix}/admin/users", f"{prefix}/auth/password"
+            assert (await member.post(users, json=credentials)).status_code == 401
+            assert (
+                await manager.post(users, json={**credentials, "role": "admin"})
+            ).status_code == 422
+            assert (
+                await manager.post(users, json={**credentials, "password": "short"})
+            ).status_code == 422
+            created = await manager.post(users, json=credentials)
+            assert created.status_code == 201
+            user = created.json()["data"]
+            created_id = uuid_lib.UUID(user["id"])
+            assert (user["role"], user["provider"]) == ("regular", "password")
+            assert "password_hash" not in user and credentials["password"] not in created.text
+            credentials["username"] = name.swapcase()
+            assert (await manager.post(users, json=credentials)).status_code == 409
+            wrong = {**credentials, "password": "incorrect"}
+            invalid = await member.post(login, json=wrong)
+            unknown = await member.post(login, json={**wrong, "username": "missing-" + name})
+            assert invalid.status_code == unknown.status_code == 401
+            assert invalid.json()["error"] == unknown.json()["error"]
+            valid = await member.post(login, json=credentials)
+            assert valid.status_code == 200 and valid.json()["data"]["id"] == user["id"]
+            assert (
+                valid.json()["data"]["login"] == name and "HttpOnly" in valid.headers["set-cookie"]
+            )
+            assert (await member.get(f"{prefix}/auth/me")).json()["data"]["login"] == name
+            assert (await member.post(users, json=credentials)).status_code == 403
+            cookie = member.cookies["ae_session"]
+            assert (await member.post(f"{prefix}/auth/logout")).status_code == 200
+            member.cookies.set("ae_session", cookie, domain="test.local", path="/")
+            assert (await member.get(f"{prefix}/auth/me")).status_code == 401
+            for _ in range(8):
+                assert (await member.post(login, json=wrong)).status_code == 401
+            assert (await member.post(login, json=credentials)).status_code == 401
+            async with sessions() as session:
+                credential = await session.get(PasswordCredential, created_id)
+                assert credential.password_hash != credentials["password"]
+                credential.locked_until = datetime.now(UTC) - timedelta(seconds=1)
+                await session.commit()
+            assert (await member.post(login, json=credentials)).status_code == 200
+            assert (
+                await manager.patch(f"{users}/{created_id}", json={"suspended": True})
+            ).status_code == 200
+            assert (await member.get(f"{prefix}/auth/me")).status_code == 401
+            assert (await member.post(login, json=credentials)).status_code == 401
+    finally:
+        if created_id:
+            await _cleanup_user(sessions, created_id)
+        await _cleanup_user(sessions, admin.id)
+        await app.state.engine.dispose()
 
 
 async def test_admin_users_list_search_and_pagination_live(isolated_database_url):

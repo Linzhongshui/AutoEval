@@ -4,6 +4,23 @@
  */
 
 export interface paths {
+    "/api/autoeval/v1/auth/password": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Password Login */
+        post: operations["password_login_api_autoeval_v1_auth_password_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/autoeval/v1/auth/providers": {
         parameters: {
             query?: never;
@@ -99,7 +116,8 @@ export interface paths {
         /** List Users */
         get: operations["list_users_api_autoeval_v1_admin_users_get"];
         put?: never;
-        post?: never;
+        /** Create Password User */
+        post: operations["create_password_user_api_autoeval_v1_admin_users_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2450,6 +2468,16 @@ export interface components {
                 [key: string]: string;
             };
         };
+        /** CreatePasswordUser */
+        CreatePasswordUser: {
+            /** Username */
+            username: string;
+            /**
+             * Password
+             * Format: password
+             */
+            password: string;
+        };
         /** CreatedConfig */
         CreatedConfig: {
             /** Id */
@@ -3203,6 +3231,16 @@ export interface components {
                 [key: string]: unknown;
             } | null;
         };
+        /** PasswordLogin */
+        PasswordLogin: {
+            /** Username */
+            username: string;
+            /**
+             * Password
+             * Format: password
+             */
+            password: string;
+        };
         /** PerformanceTask */
         PerformanceTask: {
             /**
@@ -3904,6 +3942,39 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    password_login_api_autoeval_v1_auth_password_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PasswordLogin"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthResponse_CurrentUserView_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     providers_api_autoeval_v1_auth_providers_get: {
         parameters: {
             query?: never;
@@ -4053,6 +4124,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TotalPageEnvelope_AdminUserView_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_password_user_api_autoeval_v1_admin_users_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreatePasswordUser"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Envelope_AdminUserView_"];
                 };
             };
             /** @description Validation Error */

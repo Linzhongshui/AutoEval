@@ -124,7 +124,7 @@ docker tag alpine@sha256:5b10f432ef3da1b8d4c7eb6c487f2f5a8f096bc91145e68878dd4a5
 
 对于固定到 `autoeval/r13-harbor:container-fix-offline-shared-uid` 的模板，使用[对应的 Dockerfile](../deploy/executors/deepswe/698ff2d1/Dockerfile)。它沿用原有 AISBench checkout、Harbor 源码路径和共享工作目录入口，复用离线 Agent、Mini-SWE 2.4.6 安装包和 runner 异常处理修复。
 
-在已装入两个基础镜像的 AMD64 Docker 主机，从仓库根目录执行：
+在已装入两个基础镜像的 AMD64 Docker 主机上，以共享试验目录的非 root 执行用户登录，从仓库根目录构建镜像。用同一 UID/GID 验证 Harbor 能加载 Agent 并完成离线安装。
 
 ```bash
 set -eu
@@ -133,7 +133,9 @@ test "$(docker image inspect -f '{{.Id}}' autoeval/deepswe:offline-e968d1b-issue
 cd deploy/executors/deepswe
 docker build --pull=false --network none -f 698ff2d1/Dockerfile -t autoeval/r13-harbor:698ff2d1-issue38 .
 image_id=$(docker image inspect -f '{{.Id}}' autoeval/r13-harbor:698ff2d1-issue38)
-docker run --rm -i --network none -e LITELLM_LOCAL_MODEL_COST_MAP=True \
+test "$(id -u)" -ne 0
+docker run --rm -i --network none --user "$(id -u):$(id -g)" -e HOME=/tmp \
+  -e LITELLM_LOCAL_MODEL_COST_MAP=True \
   --entrypoint /opt/venvs/harbor/bin/python "$image_id" - < e968d1b/verify.py
 ```
 

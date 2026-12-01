@@ -368,15 +368,15 @@ def main():
                     if secret_path.parent != folder:
                         secret_path.parent.mkdir(mode=0o700)
                         (ROOT / (".submitted-" + key)).touch(mode=0o600, exist_ok=True)
-                        raw = credential.encode()
-                        atomic_json(
-                            folder / ".redaction.json",
-                            {
-                                "length": len(raw),
-                                "prefix": hashlib.sha256(raw[:32]).hexdigest(),
-                                "digest": hashlib.sha256(raw).hexdigest(),
-                            },
-                        )
+                    raw = credential.encode()
+                    atomic_json(
+                        folder / ".redaction.json",
+                        {
+                            "length": len(raw),
+                            "prefix": hashlib.sha256(raw[:32]).hexdigest(),
+                            "digest": hashlib.sha256(raw).hexdigest(),
+                        },
+                    )
                     write_credential(secret_path, credential)
                 atomic_json(folder / "spec.json", spec)
                 with (folder / "output.log").open("ab") as log:

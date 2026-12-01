@@ -46,7 +46,12 @@ for index in range(115):
 (output / "external").symlink_to("/etc/passwd")
 print("first line", flush=True)
 if params["fixture"] == "cancelled":
+    step = 1
     while not Path("/tmp/fixture-continue").exists():
+        if Path("/tmp/fixture-step-" + str(step)).exists():
+            print("live fixture step " + str(step), flush=True)
+            (output / "live.txt").write_text("observed step " + str(step))
+            step += 1
         time.sleep(0.1)
 print("trace line\\n" * 7500, flush=True)
 print("credential=" + params["api_key"], flush=True)
@@ -170,6 +175,21 @@ pathlib.Path('/tmp/fixture-scorer').write_bytes(b'fixture')
                 assert (await adapter._invoke("status", job_id))["state"] == "running"
                 first = read(adapter, binding, job_id, "tool.log")
                 assert "first line" in first["content"]
+                if os.getenv("AE_BROWSER_URL") and os.getenv("AE_INFRA_TEST"):
+                    from browser_checks.executor_files_acceptance import verify_task_page
+
+                    await verify_task_page(
+                        tmp_path,
+                        binding,
+                        adapter.container_id,
+                        adapter.image_id,
+                        jobs,
+                        key,
+                        None,
+                        connection,
+                        advance=lambda n: docker("exec", name, "touch", f"/tmp/fixture-step-{n}"),
+                    )
+                    assert (await adapter._invoke("status", job_id))["state"] == "running"
                 docker("exec", name, "touch", "/tmp/fixture-continue")
                 for _ in range(30):
                     current = read(adapter, binding, job_id, "tool.log")
@@ -202,7 +222,10 @@ pathlib.Path('/tmp/fixture-scorer').write_bytes(b'fixture')
             assert entries["output/external"]["metadata_only"]
             assert "output/binary.bin" in entries
             assert "outputs/summary.native" in entries
-            assert read(adapter, binding, job_id, "outputs/summary.native")["content"] == "native summary"
+            assert (
+                read(adapter, binding, job_id, "outputs/summary.native")["content"]
+                == "native summary"
+            )
             body = read(adapter, binding, job_id, "output/case.txt")
             assert body["content"] == "fixed prediction"
             assert (
@@ -272,3 +295,93 @@ pathlib.Path('/tmp/fixture-scorer').write_bytes(b'fixture')
             capture_output=True,
             check=False,
         )
+
+
+@pytest.mark.skipif(not os.getenv("AE_SSH_SIM_TEST"), reason="Loopback SSH fixture required")
+async def test_isolated_live_outputs_over_ssh(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from debug_ssh_fixture import docker_ssh_fixture
+
+    from autoeval.evaluation import executor_files
+    from autoeval.evaluation.models import DatasetExecution
+    from autoeval.planning.planning_transport import IsolatedPlanningContainer
+
+    owner = uuid.uuid4()
+    resource = uuid.uuid4()
+    name = "autoeval-task-" + str(owner)
+    container = docker(
+        "run",
+        "-d",
+        "--network",
+        "none",
+        "--name",
+        name,
+        "--label",
+        f"autoeval.dataset_execution={owner}",
+        "python:3.12-slim",
+        "sleep",
+        "120",
+    )
+    try:
+        template = {
+            "image_id": docker("inspect", "--format", "{{.Image}}", container),
+            "shared_trial_workdir": True,
+        }
+        with docker_ssh_fixture({name, container}) as connection:
+            adapter = IsolatedPlanningContainer(connection, owner, template)
+            adapter.expected_container_id = container
+            root = adapter.shared_workdir + "/" + "a" * 64 + "/jobs/" + str(owner)
+            job = DatasetExecution(
+                id=owner,
+                payload={"assigned_resource_id": str(resource), "execution_template": template},
+            )
+            env = SimpleNamespace(
+                resource_id=resource, state="ready", container_id=container, template=template
+            )
+            session = AsyncMock()
+            session.get.return_value = env
+            monkeypatch.setattr(
+                executor_files, "isolated_transport", AsyncMock(return_value=adapter)
+            )
+            seed = """
+import hashlib, json, pathlib, sys
+p = pathlib.Path(sys.argv[1])
+(p / "output").mkdir(parents=True)
+key = b"sample-fixture"
+sha = hashlib.sha256(key).hexdigest()
+(p / ".redaction.json").write_text(json.dumps(dict(prefix=sha, digest=sha, length=len(key))))
+(p / "output.log").write_text("preflight")
+"""
+            docker("exec", container, "python", "-c", seed, root)
+
+            async def read(view, path=""):
+                return await executor_files.read_isolated(
+                    session, None, job, {"job": str(owner), "view": view, "path": path, "offset": 0}
+                )
+
+            assert (await read("log"))["content"] == "preflight"
+            for step in (1, 2):
+                append = """
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+with (p / "tool.log").open("ab") as stream:
+    stream.write(bytes.fromhex("1b5b33326d") + sys.argv[2].encode() + bytes.fromhex("1b5b306d") + b" sample-fixture")
+(p / "output" / (sys.argv[2] + ".txt")).write_text("sample-fixture")
+"""
+                label = "新增" + str(step)
+                docker("exec", container, "python", "-c", append, root, label)
+                log = await read("log")
+                assert log["source"] == "tool.log" and label in log["content"]
+                assert chr(27) not in log["content"] and "sample-fixture" not in log["content"]
+                listing = await read("outputs")
+                assert len(listing["entries"]) == step
+                assert (await read("preview", "output/" + label + ".txt"))[
+                    "content"
+                ] == "[REDACTED]"
+            adapter.expected_container_id = "0" * 64
+            with pytest.raises(ValueError, match="ownership mismatch"):
+                await read("log")
+    finally:
+        docker("rm", "-f", name)

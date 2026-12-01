@@ -64,16 +64,24 @@
       data = window.detail;
     } else if (url.pathname === '/api/autoeval/v1/runs' || url.pathname === '/api/autoeval/v1/evaluation-tasks') {
       data = [window.detail];
-    } else if (url.pathname.endsWith('/fixture-run/executor-files')) {
-      data = [{ id: 'job-1', dataset: 'GPQA', round: 1 }];
-    } else if (url.pathname.endsWith('/executor-files/job-1')) {
+    } else if (url.pathname.endsWith('/fixture-run/jobs')) {
+      data = window.liveJobs || (window.executorFilesEnabled ? [{ id: 'job-1', dataset: 'GPQA', round: 1 }] : []);
+    } else if (url.pathname.endsWith('/jobs/job-1/outputs') || url.pathname.endsWith('/jobs/job-1/preview')) {
       data = url.searchParams.get('path') === 'output/case.txt'
-        ? { state: 'text', content: 'sample', start: 0, end: 6, size: 6 }
+        ? { state: 'text', content: window.sampleText || 'sample', start: 0, end: 6, size: 6 }
         : { state: 'directory', more: false, entries: [
-          { name: 'output/case.txt', directory: false, size: 6, mtime: 0, metadata_only: false },
+          { name: 'output/case.txt', directory: false, size: (window.sampleText || 'sample').length, mtime: 0, metadata_only: false },
+          ...(window.sampleText ? [{ name: 'output/new.json', directory: false, size: 2, mtime: 1 }] : []),
           { name: 'output/trace.json', directory: false, size: 1500000, mtime: 0, metadata_only: false },
           { name: 'output/model.bin', directory: false, size: 2000000000, mtime: 0, metadata_only: true },
         ] };
+    } else if (url.pathname.endsWith('/jobs/job-1/log')) {
+      window.logReads = (window.logReads || 0) + 1;
+      if (window.logFailure) status = 503;
+      const final = window.detail.state === 'failed';
+      const content = final ? '归档终态' : '工具输出\n'.repeat(200) + (window.logLine || '作业启动');
+      data = {state: 'text', content, start: 0, end: 802, size: 802,
+        source: final ? 'archive' : 'tool.log', sha256: final ? 'abc' : null};
     } else if (url.pathname.endsWith('/capabilities')) {
       data = { executor_files_enabled: window.executorFilesEnabled === true, evaluation_enabled: false, analysis_enabled: false, customer_ssh_enabled: false, workspace_mode: 'single', subject: 'fixture' };
     }

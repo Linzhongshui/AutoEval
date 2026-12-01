@@ -3454,6 +3454,49 @@
         }
       }
     },
+    "/api/autoeval/v1/evaluation-tasks/{run_id}/jobs": {
+      "get": {
+        "tags": [
+          "executor files"
+        ],
+        "summary": "Attempts",
+        "operationId": "attempts_api_autoeval_v1_evaluation_tasks__run_id__jobs_get",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Run Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Envelope_list_JobAttempt__"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/autoeval/v1/evaluation-tasks/{run_id}/executor-files/{job_id}": {
       "get": {
         "tags": [
@@ -3528,6 +3571,197 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Envelope_Union_ExecutorDirectory__ExecutorPreview__ExecutorFileStatus__"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/autoeval/v1/evaluation-tasks/{run_id}/jobs/{job_id}/log": {
+      "get": {
+        "tags": [
+          "executor files"
+        ],
+        "summary": "Job Log",
+        "operationId": "job_log_api_autoeval_v1_evaluation_tasks__run_id__jobs__job_id__log_get",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Run Id"
+            }
+          },
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Envelope_Union_JobLogPreview__ExecutorFileStatus__"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/autoeval/v1/evaluation-tasks/{run_id}/jobs/{job_id}/outputs": {
+      "get": {
+        "tags": [
+          "executor files"
+        ],
+        "summary": "Job Outputs",
+        "operationId": "job_outputs_api_autoeval_v1_evaluation_tasks__run_id__jobs__job_id__outputs_get",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Run Id"
+            }
+          },
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Job Id"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Envelope_Union_ExecutorDirectory__ExecutorFileStatus__"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/autoeval/v1/evaluation-tasks/{run_id}/jobs/{job_id}/preview": {
+      "get": {
+        "tags": [
+          "executor files"
+        ],
+        "summary": "Job Preview",
+        "operationId": "job_preview_api_autoeval_v1_evaluation_tasks__run_id__jobs__job_id__preview_get",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Run Id"
+            }
+          },
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Job Id"
+            }
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2048,
+              "title": "Path"
+            }
+          },
+          {
+            "name": "archived",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Archived"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Envelope_Union_OutputPreview__ExecutorFileStatus__"
                 }
               }
             }
@@ -8745,6 +8979,31 @@
         ],
         "title": "Envelope[SubmittedRun]"
       },
+      "Envelope_Union_ExecutorDirectory__ExecutorFileStatus__": {
+        "properties": {
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExecutorDirectory"
+              },
+              {
+                "$ref": "#/components/schemas/ExecutorFileStatus"
+              }
+            ],
+            "title": "Data"
+          },
+          "request_id": {
+            "type": "string",
+            "title": "Request Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "request_id"
+        ],
+        "title": "Envelope[Union[ExecutorDirectory, ExecutorFileStatus]]"
+      },
       "Envelope_Union_ExecutorDirectory__ExecutorPreview__ExecutorFileStatus__": {
         "properties": {
           "data": {
@@ -8773,6 +9032,31 @@
         ],
         "title": "Envelope[Union[ExecutorDirectory, ExecutorPreview, ExecutorFileStatus]]"
       },
+      "Envelope_Union_JobLogPreview__ExecutorFileStatus__": {
+        "properties": {
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/JobLogPreview"
+              },
+              {
+                "$ref": "#/components/schemas/ExecutorFileStatus"
+              }
+            ],
+            "title": "Data"
+          },
+          "request_id": {
+            "type": "string",
+            "title": "Request Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "request_id"
+        ],
+        "title": "Envelope[Union[JobLogPreview, ExecutorFileStatus]]"
+      },
       "Envelope_Union_JobStatus__NoneType__": {
         "properties": {
           "data": {
@@ -8796,6 +9080,31 @@
           "request_id"
         ],
         "title": "Envelope[Union[JobStatus, NoneType]]"
+      },
+      "Envelope_Union_OutputPreview__ExecutorFileStatus__": {
+        "properties": {
+          "data": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OutputPreview"
+              },
+              {
+                "$ref": "#/components/schemas/ExecutorFileStatus"
+              }
+            ],
+            "title": "Data"
+          },
+          "request_id": {
+            "type": "string",
+            "title": "Request Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "request_id"
+        ],
+        "title": "Envelope[Union[OutputPreview, ExecutorFileStatus]]"
       },
       "Envelope_dict_": {
         "properties": {
@@ -8878,6 +9187,27 @@
           "request_id"
         ],
         "title": "Envelope[list[ExecutorAttempt]]"
+      },
+      "Envelope_list_JobAttempt__": {
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/JobAttempt"
+            },
+            "type": "array",
+            "title": "Data"
+          },
+          "request_id": {
+            "type": "string",
+            "title": "Request Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "request_id"
+        ],
+        "title": "Envelope[list[JobAttempt]]"
       },
       "ExecutionSpecData": {
         "properties": {
@@ -9454,6 +9784,101 @@
         ],
         "title": "JobAccepted"
       },
+      "JobAttempt": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "dataset": {
+            "type": "string",
+            "title": "Dataset"
+          },
+          "round": {
+            "type": "integer",
+            "title": "Round"
+          },
+          "state": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "State"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "dataset",
+          "round"
+        ],
+        "title": "JobAttempt"
+      },
+      "JobLogPreview": {
+        "properties": {
+          "state": {
+            "type": "string",
+            "const": "text",
+            "title": "State"
+          },
+          "content": {
+            "type": "string",
+            "title": "Content"
+          },
+          "start": {
+            "type": "integer",
+            "title": "Start"
+          },
+          "end": {
+            "type": "integer",
+            "title": "End"
+          },
+          "size": {
+            "type": "integer",
+            "title": "Size"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "tool.log",
+              "output.log",
+              "archive"
+            ],
+            "title": "Source"
+          },
+          "sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sha256"
+          },
+          "truncated": {
+            "type": "boolean",
+            "title": "Truncated",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "state",
+          "content",
+          "start",
+          "end",
+          "size",
+          "source"
+        ],
+        "title": "JobLogPreview"
+      },
       "JobStatus": {
         "properties": {
           "id": {
@@ -9849,6 +10274,45 @@
           "next_offset"
         ],
         "title": "ObjectPageEnvelope[PlanningOptions]"
+      },
+      "OutputPreview": {
+        "properties": {
+          "state": {
+            "type": "string",
+            "const": "text",
+            "title": "State"
+          },
+          "content": {
+            "type": "string",
+            "title": "Content"
+          },
+          "start": {
+            "type": "integer",
+            "title": "Start"
+          },
+          "end": {
+            "type": "integer",
+            "title": "End"
+          },
+          "size": {
+            "type": "integer",
+            "title": "Size"
+          },
+          "archived": {
+            "type": "boolean",
+            "title": "Archived",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "state",
+          "content",
+          "start",
+          "end",
+          "size"
+        ],
+        "title": "OutputPreview"
       },
       "PageEnvelope_ConfigListItem_": {
         "properties": {

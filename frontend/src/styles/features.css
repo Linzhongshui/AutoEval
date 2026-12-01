@@ -2539,7 +2539,7 @@ a.login-button:hover { border-color: var(--accent-border); background: var(--acc
   gap: 10px 12px;
   min-width: 0;
 }
-.executor-files > :is(p, .executor-file-workspace) { grid-column: 1 / -1; }
+.executor-files > :is(p, .executor-file-workspace, .run-archive-log) { grid-column: 1 / -1; }
 .executor-file-controls, .executor-pagination, .executor-directory-path { display: flex; align-items: center; gap: 6px; }
 .executor-file-modes { display: inline-flex; gap: 2px; padding: 2px; background: var(--accent-hover); border-radius: 7px; }
 .executor-file-modes button, .executor-pagination button { min-height: 30px; padding: 4px 10px; }

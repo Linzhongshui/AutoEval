@@ -14,6 +14,7 @@ import pytest
 from pydantic import SecretStr, ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.engine import make_url
+from sqlalchemy.ext.asyncio import create_async_engine
 
 from autoeval.catalog.registry import Asset, AssetVersion
 from autoeval.entrypoints.api import create_app
@@ -294,9 +295,13 @@ async def test_unified_tasks_isolated_postgres(monkeypatch):
     )
     app = create_app(settings)
     try:
-        async with app.router.lifespan_context(app):
-            async with app.state.engine.begin() as conn:
+        setup_engine = create_async_engine(settings.database_url.get_secret_value())
+        try:
+            async with setup_engine.begin() as conn:
                 await conn.run_sync(Base.metadata.create_all)
+        finally:
+            await setup_engine.dispose()
+        async with app.router.lifespan_context(app):
             async with app.state.sessions() as session, session.begin():
                 asset = Asset(asset_key="test-model", kind="model", name="Test model")
                 session.add(asset)
@@ -442,6 +447,17 @@ async def test_unified_tasks_isolated_postgres(monkeypatch):
                 assert {job["id"] for job in jobs} == {row["id"] for row in detail["datasets"]}
                 other_files = f"/api/autoeval/v1/evaluation-tasks/{second_run}/executor-files"
                 assert (await c.get(f"{other_files}/{jobs[0]['id']}")).status_code == 404
+                public = f"/api/autoeval/v1/evaluation-tasks/{rid}/jobs"
+                job_id = jobs[0]["id"]
+                assert {j["id"] for j in (await c.get(public)).json()["data"]} == {j["id"] for j in jobs}
+                for endpoint in ("log", "outputs", "preview?path=output/result.json"):
+                    foreign = f"/api/autoeval/v1/evaluation-tasks/{second_run}/jobs/{job_id}/{endpoint}"
+                    assert (await c.get(foreign)).status_code == 404
+                    reply = await c.get(f"{public}/{job_id}/{endpoint}")
+                    assert reply.json()["data"]["state"] == "pending"
+                    assert reply.headers["Cache-Control"] == "no-store"
+                for path in ("tool.log", "output/../result", "outputs/private.key", "output"):
+                    assert (await c.get(f"{public}/{job_id}/preview", params={"path": path})).status_code == 403
                 assert detail["snapshot"]["dataset_concurrency"] == 2
                 first = (await c.get("/api/autoeval/v1/evaluation-tasks?limit=1")).json()
                 assert first["statistics"]["total"] == 2 and first["next_offset"] == 1

@@ -1,4 +1,4 @@
-"""Developer-only, read-only access to the files of a specific execution attempt."""
+"""Read-only job outputs and development-only execution directory diagnostics."""
 
 import asyncio
 import uuid
@@ -8,13 +8,20 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel
 from sqlalchemy import select
 
-from autoeval.evaluation.archived_executor_files import archived_files
-from autoeval.evaluation.models import DatasetExecution, ExecutionRound, ExecutionShard
+from autoeval.evaluation.archived_executor_files import archived_files, archived_job_log
+from autoeval.evaluation.evaluation_tasks import READ_SCOPES
+from autoeval.evaluation.models import (
+    DatasetExecution,
+    DatasetExecutionEnvironment,
+    ExecutionRound,
+    ExecutionShard,
+    ExecutionShardEnvironment,
+)
 from autoeval.evaluation.resource_allocation import resource_for_task
 from autoeval.infrastructure.models import EvaluationRun, RunSnapshot
 from autoeval.infrastructure.responses import Envelope, envelope
-from autoeval.planning.debug_storage import STORAGE_ERRORS, browse_store
-from autoeval.planning.planning_transport import transport
+from autoeval.planning.debug_storage import STORAGE_ERRORS, browse_store, read_store
+from autoeval.planning.planning_transport import isolated_transport, transport
 from autoeval.resources.models import ResourceBinding
 
 
@@ -22,6 +29,10 @@ class ExecutorAttempt(BaseModel):
     id: uuid.UUID
     dataset: str
     round: int
+
+
+class JobAttempt(ExecutorAttempt):
+    state: str | None = None
 
 
 class ExecutorEntry(BaseModel):
@@ -47,6 +58,16 @@ class ExecutorPreview(BaseModel):
     size: int
 
 
+class OutputPreview(ExecutorPreview):
+    archived: bool = False
+
+
+class JobLogPreview(ExecutorPreview):
+    source: Literal["tool.log", "output.log", "archive"]
+    sha256: str | None = None
+    truncated: bool = False
+
+
 class ExecutorFileStatus(BaseModel):
     state: Literal[
         "binary",
@@ -70,11 +91,28 @@ def require_development(request: Request, response: Response):
 router = APIRouter(
     prefix="/api/autoeval/v1/evaluation-tasks",
     tags=["executor files"],
-    dependencies=[Depends(require_development)],
 )
 
 
-@router.get("/{run_id}/executor-files", response_model=Envelope[list[ExecutorAttempt]])
+async def require_task(run_id: uuid.UUID, request: Request, response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    async with request.app.state.sessions() as session:
+        run = await session.get(EvaluationRun, run_id)
+        if run is None or run.trigger_scope not in READ_SCOPES:
+            raise HTTPException(404, "Evaluation task not found")
+        request.state.task_terminal = run.state in {"completed", "failed", "cancelled"}
+
+
+@router.get(
+    "/{run_id}/jobs",
+    response_model=Envelope[list[JobAttempt]],
+    dependencies=[Depends(require_task)],
+)
+@router.get(
+    "/{run_id}/executor-files",
+    response_model=Envelope[list[ExecutorAttempt]],
+    dependencies=[Depends(require_development)],
+)
 async def attempts(run_id: uuid.UUID, request: Request):
     async with request.app.state.sessions() as session:
         if await session.get(EvaluationRun, run_id) is None:
@@ -90,7 +128,8 @@ async def attempts(run_id: uuid.UUID, request: Request):
             .order_by(DatasetExecution.task_id)
         )
         data = [
-            {"id": str(row.id), "dataset": row.payload["dataset"], "round": 1} for row in initial
+            {"id": str(row.id), "dataset": row.payload["dataset"], "round": 1, "state": row.state}
+            for row in initial
         ]
         later = await session.execute(
             select(ExecutionRound.number, ExecutionShard)
@@ -99,7 +138,12 @@ async def attempts(run_id: uuid.UUID, request: Request):
             .order_by(ExecutionRound.number, ExecutionShard.position)
         )
         data.extend(
-            {"id": str(row.id), "dataset": row.payload["dataset"], "round": number}
+            {
+                "id": str(row.id),
+                "dataset": row.payload["dataset"],
+                "round": number,
+                "state": row.state,
+            }
             for number, row in later
         )
     return envelope(data, request)
@@ -107,6 +151,7 @@ async def attempts(run_id: uuid.UUID, request: Request):
 
 @router.get(
     "/{run_id}/executor-files/{job_id}",
+    dependencies=[Depends(require_development)],
     response_model=Envelope[ExecutorDirectory | ExecutorPreview | ExecutorFileStatus],
     response_model_exclude_none=True,
 )
@@ -118,6 +163,81 @@ async def files(
     path: str = Query("", max_length=2048),
     offset: int = Query(0, ge=0),
 ):
+    return await read_files(run_id, job_id, request, view, path, offset)
+
+
+@router.get(
+    "/{run_id}/jobs/{job_id}/log",
+    response_model=Envelope[JobLogPreview | ExecutorFileStatus],
+    dependencies=[Depends(require_task)],
+    response_model_exclude_none=True,
+)
+async def job_log(run_id: uuid.UUID, job_id: uuid.UUID, request: Request):
+    return await read_files(run_id, job_id, request, "log", "", 0, public=True)
+
+
+@router.get(
+    "/{run_id}/jobs/{job_id}/outputs",
+    response_model=Envelope[ExecutorDirectory | ExecutorFileStatus],
+    dependencies=[Depends(require_task)],
+    response_model_exclude_none=True,
+)
+async def job_outputs(
+    run_id: uuid.UUID, job_id: uuid.UUID, request: Request, offset: int = Query(0, ge=0)
+):
+    return await read_files(run_id, job_id, request, "outputs", "", offset, public=True)
+
+
+@router.get(
+    "/{run_id}/jobs/{job_id}/preview",
+    response_model=Envelope[OutputPreview | ExecutorFileStatus],
+    dependencies=[Depends(require_task)],
+    response_model_exclude_none=True,
+)
+async def job_preview(
+    run_id: uuid.UUID,
+    job_id: uuid.UUID,
+    request: Request,
+    path: str = Query(min_length=1, max_length=2048),
+    archived: bool = False,
+):
+    from autoeval_runtime.debug_files import OUTPUT_ROOTS, permitted
+
+    parts = path.split("/")
+    if not all(permitted(p) for p in parts) or (
+        not archived and (len(parts) < 2 or parts[0] not in OUTPUT_ROOTS)
+    ):
+        raise HTTPException(403, "Protected path")
+    return await read_files(
+        run_id, job_id, request, "archive" if archived else "preview", path, 0, public=True
+    )
+
+
+async def read_isolated(session, settings, job, query):
+    model = (
+        ExecutionShardEnvironment
+        if isinstance(job, ExecutionShard)
+        else DatasetExecutionEnvironment
+    )
+    env = await session.get(model, job.id)
+    if env and env.state == "cleaned":
+        return {"state": "removed"}
+    if not env or not env.container_id:
+        return {"state": "pending"}
+    if (
+        str(env.resource_id) != str(job.payload["assigned_resource_id"])
+        or env.template != job.payload["execution_template"]
+    ):
+        return {"state": "unverified"}
+    adapter = await isolated_transport(
+        session, settings, env.resource_id, job.id, env.template, container_id=env.container_id
+    )
+    await adapter.validate({"kind": "framework_smoke"})
+    root = await adapter.job_root(str(job.id))
+    return await asyncio.to_thread(read_store, adapter, query, owned_root=root)
+
+
+async def read_files(run_id, job_id, request, view, path, offset, *, public=False):
     settings = request.app.state.settings
     async with request.app.state.sessions() as session:
         job = await session.scalar(
@@ -162,45 +282,50 @@ async def files(
             binding = resource_for_task(frozen.get("resource", {}), job.task_id).get(
                 "debug_storage"
             )
-            if not binding:
-                archived = await archived_files(
-                    session, settings, run_id, job, path, offset, directory=view == "directory"
-                )
-                if archived:
-                    return envelope(archived, request)
-                if job.state in {"pending", "queued", "preparing", "submitting", "running"}:
-                    return envelope({"state": "pending"}, request)
-                return envelope({"state": "unverified"}, request)
-            inputs = frozen["inputs"]
-            task = next(t for t in inputs["tasks"] if t["task_id"] == job.task_id)
+            inputs = frozen.get("inputs", {})
+            task = next(
+                (t for t in inputs.get("tasks", []) if t["task_id"] == job.task_id), job.payload
+            )
             resource = {
-                "resource_id": task.get("assigned_resource_id") or inputs["resource_id"],
-                "resource_kind": task.get("assigned_resource_kind") or inputs["resource_kind"],
+                "resource_id": task.get("assigned_resource_id") or inputs.get("resource_id"),
+                "resource_kind": task.get("assigned_resource_kind") or inputs.get("resource_kind"),
             }
+
+        async def archive():
+            if job is None:
+                return None
+            if view == "log":
+                return await archived_job_log(session, settings, run_id, job)
+            return await archived_files(
+                session, settings, run_id, job, path, offset, directory=view == "directory"
+            )
+
+        terminal = job is not None and job.state in {
+            "succeeded",
+            "completed",
+            "failed",
+            "cancelled",
+            "skipped",
+        }
+        if public:
+            terminal = terminal or request.state.task_terminal
+        if public and terminal:
+            archived = await archive()
+            if archived and archived["state"] != "missing_file":
+                return envelope(archived, request)
+        query = {"job": str(job_id), "path": path, "offset": offset, "view": view}
         try:
-            adapter = await transport(session, settings, resource)
-            query = {"job": str(job_id), "path": path, "offset": offset, "view": view}
-            result = await asyncio.to_thread(browse_store, adapter, binding, query)
-            if (
-                result["state"] in {"unavailable", "wrong_storage"}
-                and resource["resource_kind"] == "docker_local"
-            ):
-                registered = list(
-                    await session.scalars(
-                        select(ResourceBinding.container_id).order_by(
-                            ResourceBinding.created_at.desc()
-                        )
-                    )
-                )
-                alternatives = [value for value in registered if value != adapter.container_id]
-                if alternatives:
-                    result = await asyncio.to_thread(
-                        browse_store, adapter, binding, query, alternatives
-                    )
+            if job is not None and job.payload.get("execution_template"):
+                result = await read_isolated(session, settings, job, query)
+            elif binding:
+                result = await read_bound(session, settings, resource, binding, query)
+            else:
+                result = {"state": "unverified" if terminal else "pending"}
         except STORAGE_ERRORS:
             result = {"state": "unavailable"}
-        if job is not None and (
-            result["state"] in {"removed", "pending", "unavailable", "wrong_storage"}
+        if not (public and terminal) and (
+            result["state"]
+            in {"removed", "pending", "unverified", "unavailable", "wrong_storage", "missing_file"}
             or (
                 view == "outputs"
                 and result["state"] == "directory"
@@ -208,11 +333,27 @@ async def files(
                 and not offset
             )
         ):
-            archived = await archived_files(
-                session, settings, run_id, job, path, offset, directory=view == "directory"
-            )
-            if archived:
+            archived = await archive()
+            if archived and archived["state"] != "missing_file":
                 result = archived
     if result["state"] == "forbidden":
         raise HTTPException(403, "Protected path")
     return envelope(result, request)
+
+
+async def read_bound(session, settings, resource, binding, query):
+    adapter = await transport(session, settings, resource)
+    result = await asyncio.to_thread(browse_store, adapter, binding, query)
+    if (
+        result["state"] in {"unavailable", "wrong_storage"}
+        and resource["resource_kind"] == "docker_local"
+    ):
+        registered = list(
+            await session.scalars(
+                select(ResourceBinding.container_id).order_by(ResourceBinding.created_at.desc())
+            )
+        )
+        alternatives = [value for value in registered if value != adapter.container_id]
+        if alternatives:
+            result = await asyncio.to_thread(browse_store, adapter, binding, query, alternatives)
+    return result

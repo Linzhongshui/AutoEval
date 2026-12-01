@@ -1,15 +1,17 @@
 """Read native file attachments from checksum-verified, job-scoped archives."""
 
 import asyncio
+import codecs
+import hashlib
 
 from botocore.exceptions import BotoCoreError, ClientError
 from sqlalchemy import select
 
-from autoeval.catalog.datasets import read_manifest
+from autoeval.catalog.datasets import read_manifest, storage
 from autoeval.evaluation.models import ExecutionShard
 from autoeval.reporting.harbor_trace import FILES
 from autoeval.reporting.models import UnifiedArtifact, UnifiedCollection
-from autoeval_runtime.debug_files import LIMIT, permitted, text_preview
+from autoeval_runtime.debug_files import LIMIT, clean_log, permitted, text_preview
 
 
 def trial_files(trials):
@@ -52,6 +54,32 @@ def archive_directory(files, path, offset, metadata=None):
     }
 
 
+def performance_preview(settings, ref):
+    client = storage(settings)
+    try:
+        stream = client.get_object(Bucket=settings.s3_bucket, Key=ref["object_key"])["Body"]
+        try:
+            first = stream.read(LIMIT)
+            checksum = hashlib.sha256(first)
+            size = len(first)
+            for chunk in stream.iter_chunks(chunk_size=1024 * 1024):
+                checksum.update(chunk)
+                size += len(chunk)
+        finally:
+            stream.close()
+    finally:
+        client.close()
+    if size != ref["size"] or checksum.hexdigest() != ref["sha256"]:
+        return {"state": "unavailable"}
+    if any(byte < 32 and byte not in b"\n\r\t" for byte in first):
+        return {"state": "binary", "size": size}
+    try:
+        text = codecs.getincrementaldecoder("utf-8")().decode(first, final=size == len(first))
+    except UnicodeError:
+        return {"state": "binary", "size": size}
+    return {**text_preview(text, 0, len(text.encode()), size), "archived": True}
+
+
 async def archived_files(session, settings, run_id, job, path, offset, *, directory=False):
     collection_key = f"round-shard:{job.id}" if isinstance(job, ExecutionShard) else job.task_id
     collection = await session.scalar(
@@ -77,6 +105,22 @@ async def archived_files(session, settings, run_id, job, path, offset, *, direct
             files[name] = content, archived_at.timestamp()
 
     try:
+        performance = (job.summary or {}).get("performance") or {}
+        for ref in performance.get("files", []):
+            if ref["object_key"] != f"performance/{run_id}/{job.id}/{ref['sha256']}":
+                raise ValueError("Performance archive belongs to another job")
+            parts = ref["path"].split("/")
+            if any(part in {"", ".", ".."} or chr(92) in part for part in parts):
+                continue
+            name = "output/" + ref["path"]
+            protected = not all(permitted(part) for part in parts)
+            metadata[name] = {
+                "size": ref["size"],
+                "mtime": (job.finished_at or job.created_at).timestamp(),
+                "metadata_only": protected,
+            }
+            if not directory and path == name and not protected:
+                return await asyncio.to_thread(performance_preview, settings, ref)
         for row in bundles:
             bundle = await asyncio.to_thread(read_manifest, settings, row)
             if bundle["child_id"] != str(job.id) or bundle["run_id"] != str(run_id):
@@ -124,7 +168,7 @@ async def archived_files(session, settings, run_id, job, path, offset, *, direct
             return {"state": "missing_file"}
         raw = files[path][0].encode()
         content = raw[:LIMIT].decode("utf-8", errors="ignore")
-        return text_preview(content, 0, len(content.encode()), len(raw))
+        return {**text_preview(content, 0, len(content.encode()), len(raw)), "archived": True}
     if not metadata:
         return None
     names = sorted(metadata)
@@ -141,3 +185,40 @@ async def archived_files(session, settings, run_id, job, path, offset, *, direct
         ],
         "more": offset + 100 < len(names),
     }
+
+
+async def archived_job_log(session, settings, run_id, job):
+    artifact = await session.scalar(
+        select(UnifiedArtifact).where(
+            UnifiedArtifact.run_id == run_id,
+            UnifiedArtifact.collection_key == f"planning-log:{job.id}",
+        )
+    )
+    if artifact is None:
+        return None
+    try:
+        bundle = await asyncio.to_thread(read_manifest, settings, artifact)
+        if bundle["child_id"] != str(job.id) or bundle["run_id"] != str(run_id):
+            raise ValueError("Job log identity mismatch")
+        [log] = [item for item in bundle["files"] if item["path"] == "job.log"]
+        raw = log["content"].encode()
+        if hashlib.sha256(raw).hexdigest() != log["sha256"]:
+            raise ValueError("Job log checksum mismatch")
+        # Redact the full archived text before taking a byte-limited tail.
+        safe = text_preview(clean_log(log["content"]), 0, len(raw), len(raw))
+        if safe["state"] != "text":
+            return safe
+        raw = safe["content"].encode()
+        tail = raw[-LIMIT:].decode("utf-8", errors="ignore")
+        return {
+            "state": "text",
+            "content": tail,
+            "size": len(raw),
+            "end": len(raw),
+            "start": len(raw) - len(tail.encode()),
+            "source": "archive",
+            "sha256": log["sha256"],
+            "truncated": log.get("truncated", False),
+        }
+    except (BotoCoreError, ClientError, ValueError, KeyError, TypeError, OSError):
+        return {"state": "unavailable"}

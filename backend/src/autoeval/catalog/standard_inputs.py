@@ -2,10 +2,12 @@
 """Versioned standard inputs and non-executing adaptor configuration compilation."""
 
 import asyncio
+import io
 import json
 import ssl
 import subprocess
 import uuid
+import zipfile
 from pathlib import PurePosixPath
 from time import monotonic
 from typing import Annotated
@@ -293,39 +295,81 @@ async def fetch_repository_tags():
             return {"status": "unavailable", "tags": []}
 
 
+async def archive_bundle(client, ref):
+    archive = io.BytesIO()
+    async with client.stream("GET", f"https://codeload.github.com/{STANDARD_REPO}/zip/{ref}") as response:
+        response.raise_for_status()
+        async for chunk in response.aiter_bytes():
+            if archive.tell() + len(chunk) > 8_000_000:
+                raise ValueError("Repository archive exceeds limit")
+            archive.write(chunk)
+    files = {}
+    total = 0
+    try:
+        with zipfile.ZipFile(archive) as source:
+            revision = source.comment.decode("ascii")
+            if len(ref) == 40 and all(c in "0123456789abcdef" for c in ref) and revision != ref:
+                raise ValueError("Unexpected archive revision")
+            for entry in source.infolist():
+                parts = entry.filename.split("/")
+                if len(parts) != 4 or parts[2] not in BENCHMARKS or parts[3] not in FILES:
+                    continue
+                path = "/".join(parts[1:])
+                total += entry.file_size
+                if total > 2_000_000 or len(files) >= 300 or path in files:
+                    raise ValueError("Invalid repository input size or duplicate path")
+                files[path] = source.read(entry).decode("utf-8")
+    except zipfile.BadZipFile as exc:
+        raise ValueError("Invalid repository archive") from exc
+    return Bundle(revision=revision, files=files)
+
+
+async def repository_bundle(client, ref):
+    try:
+        response = await client.get(
+            f"https://api.github.com/repos/{STANDARD_REPO}/commits/{ref}"
+        )
+        response.raise_for_status()
+        ref = response.json()["sha"]
+        response = await client.get(
+            f"https://api.github.com/repos/{STANDARD_REPO}/git/trees/{ref}?recursive=1"
+        )
+        response.raise_for_status()
+        tree = response.json()
+        if tree.get("truncated"):
+            raise ValueError("Truncated repository tree")
+        files = {}
+        total = 0
+        for node in tree["tree"]:
+            parts = node["path"].split("/")
+            if len(parts) != 3 or parts[1] not in BENCHMARKS or parts[2] not in FILES:
+                continue
+            total += node.get("size", 2_000_001)
+            if total > 2_000_000 or len(files) >= 300:
+                raise ValueError("Repository input size exceeds limit")
+            response = await client.get(
+                f"https://raw.githubusercontent.com/{STANDARD_REPO}/{ref}/{node['path']}"
+            )
+            response.raise_for_status()
+            files[node["path"]] = response.content.decode("utf-8")
+        return Bundle(revision=ref, files=files)
+    except httpx.HTTPStatusError as exc:
+        response = exc.response
+        if response.status_code == 429 or (
+            response.status_code == 403
+            and (response.headers.get("x-ratelimit-remaining") == "0" or "retry-after" in response.headers)
+        ):
+            return await archive_bundle(client, ref)
+        raise
+
+
 @router.post("/sync-preview")
 async def sync_preview(body: Sync, request: Request):
     try:
         async with httpx.AsyncClient(
             timeout=20, follow_redirects=False, verify=ssl.create_default_context()
         ) as client:
-            response = await client.get(
-                f"https://api.github.com/repos/{STANDARD_REPO}/commits/{body.ref}"
-            )
-            response.raise_for_status()
-            revision = response.json()["sha"]
-            response = await client.get(
-                f"https://api.github.com/repos/{STANDARD_REPO}/git/trees/{revision}?recursive=1"
-            )
-            response.raise_for_status()
-            tree = response.json()
-            if tree.get("truncated"):
-                raise ValueError("Truncated repository tree")
-            files = {}
-            total = 0
-            for node in tree["tree"]:
-                parts = node["path"].split("/")
-                if len(parts) != 3 or parts[1] not in BENCHMARKS or parts[2] not in FILES:
-                    continue
-                total += node.get("size", 2_000_001)
-                if total > 2_000_000 or len(files) >= 300:
-                    raise ValueError("Repository input size exceeds limit")
-                response = await client.get(
-                    f"https://raw.githubusercontent.com/{STANDARD_REPO}/{revision}/{node['path']}"
-                )
-                response.raise_for_status()
-                files[node["path"]] = response.content.decode("utf-8")
-            bundle = Bundle(revision=revision, files=files)
+            bundle = await repository_bundle(client, body.ref)
         return envelope(await preview_data(bundle, request), request)
     except httpx.HTTPError as exc:
         message = (

@@ -83,12 +83,38 @@ async def resolve_inputs(session, settings, body, *, preflight=False, preview=Fa
                 raise HTTPException(422, str(exc)) from exc
         config = compiled["config"]
         params = config["params"]
+        if spec.online_badcase and config["subcommand"] != "llm_accuracy":
+            raise HTTPException(422, "在线 badcase 检测仅支持精度测评数据集")
         if config["subcommand"] == "llm_accuracy":
             if params.get("dump_eval_details") is False:
                 raise HTTPException(
                     422, "Per-case scoring details are required for report evidence"
                 )
             params["dump_eval_details"] = True
+            generation_kwargs = params.get("generation_kwargs")
+            if spec.online_badcase:
+                if generation_kwargs is None:
+                    generation_kwargs = {}
+                if not isinstance(generation_kwargs, dict):
+                    raise HTTPException(
+                        422, "generation_kwargs 必须是对象才能启用在线 badcase 检测"
+                    )
+                params["generation_kwargs"] = generation_kwargs
+                existing = generation_kwargs.get("online_badcase")
+                # Tag only: aborting a streaming request would fail the case and change scoring.
+                generation_kwargs["online_badcase"] = {
+                    **(dict(existing) if isinstance(existing, dict) else {}),
+                    "abort": False,
+                }
+            elif isinstance(generation_kwargs, dict) and "online_badcase" in generation_kwargs:
+                # The platform owns this switch: a submitted template may preset
+                # `abort=true`, which would truncate answers when detection is off.
+                generation_kwargs.pop("online_badcase")
+                compiled["locked_fields"] = {
+                    key: value
+                    for key, value in (compiled.get("locked_fields") or {}).items()
+                    if not key.startswith("params.generation_kwargs.online_badcase")
+                }
         if config["subcommand"] == "llm_accuracy" and len(params.get("datasets", [])) != 1:
             raise HTTPException(422, "Each compilation must select exactly one dataset")
         if (spec.dataset in {"DeepSWE", "AutomationBench"}) != (

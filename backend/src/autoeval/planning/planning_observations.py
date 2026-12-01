@@ -111,6 +111,7 @@ async def publish(sessions, settings, run_id, child, progress):
         if progress.get("total_count") is not None
         else (binding.latest or {}).get("total_count"),
         "progress_description": description,
+        "online_badcase": progress.get("online_badcase"),
     }
     accepted = await save_observation(
         sessions,

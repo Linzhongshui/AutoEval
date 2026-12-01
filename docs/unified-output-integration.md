@@ -13,6 +13,8 @@
 - 任务 case 详情展示工具时间、耗时和 token；报告总览显示最近一次收集的 token 覆盖。原始报告、基线、榜单及门禁均不回写。上游分数保留为 `upstream_total_score`，`metric_conversion=not_verified`，不能当成已批准正式指标。
 - Result Worker 注册 `collect_unified_output` 活动。活动只接受 run_id，从不可变快照读取 `unified_collection`，校验快照哈希、适配器版本与暂存对象归属，再归档；没有公开上传或直接运行适配器的前端接口。
 
+DeepSWE 的 `harbor_agent` 样本若在同一 trial 的 `verifier/reward.json` 或 `result.json` 的 `verifier_result.rewards` 中报告 `apply_failed=1`，表示测试在应用补丁时中止。平台归档该次尝试及原生 reward，以 `DEEPSWE_VERIFIER_APPLY_FAILED` 标记失败，有效得分留空。报告仍按冻结清单检查完整性。正常运行测试得到的零分继续计分。续跑时会重新检查归档中的原生标记；已发布报告按发布时的计分口径校验。补丁应用失败的现场原因需结合该 trial 的补丁和 checkout 判断。
+
 冻结快照的内部收集契约：
 
 ```json

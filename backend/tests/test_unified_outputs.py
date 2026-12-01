@@ -106,6 +106,68 @@ def test_invalid_contract(change):
         parse(body)
 
 
+@pytest.mark.parametrize("source", ["verifier/reward.json", "result.json"])
+def test_deepswe_apply_failure_preserves_native_evidence_and_valid_zero(source):
+    from autoeval.reporting.task_reports import scored_summary
+
+    reward = {"reward": 0, "apply_failed": 1}
+    document = {"verifier_result": {"rewards": reward}} if source == "result.json" else reward
+    invalid = {
+        "case_id": "a",
+        "attempt": 1,
+        "status": "success",
+        "score": 0,
+        "harbor_artifact": {"trial_name": "trial-a", "files": {source: json.dumps(document)}},
+    }
+    valid = {
+        "case_id": "b",
+        "attempt": 1,
+        "status": "success",
+        "score": 0,
+        "harbor_artifact": {
+            "trial_name": "trial-b",
+            "files": {"verifier/reward.json": '{"reward":0}'},
+        },
+    }
+    raw = json.dumps(
+        {
+            "schema_version": 1,
+            "tool": "ais_bench",
+            "subcommand": "harbor_agent",
+            "case_count": 2,
+            "cases": [invalid, valid],
+            "total_score": 0,
+        }
+    ).encode()
+    expected = {"DeepSWE": ["a", "b"]}
+    (bad, good), summary = parse_output(raw, expected, "DeepSWE")
+    assert bad["raw"] == invalid
+    assert (bad["status"], bad["score"], bad["error_code"]) == (
+        "failed",
+        None,
+        "DEEPSWE_VERIFIER_APPLY_FAILED",
+    )
+    assert (good["status"], good["score"]) == ("success", 0)
+    assert summary["scored_cases"] == 1 and summary["missing_cases"] == 0
+    task = {
+        "dataset": "DeepSWE",
+        "attempts": 1,
+        "subset_scope": "full",
+        "compilation": {"config": {"subcommand": "harbor_agent"}},
+        "samples": [{"sample_id": name} for name in expected["DeepSWE"]],
+    }
+    for follow_up in (False, True):
+        report = scored_summary(raw, task, require_attempt_group=follow_up)
+        assert report["validity"] == "partial" and report["accuracy"] is None
+        assert report["verifier_apply_failed_attempts"] == 1
+        assert report["successful_samples"] == report["failed_samples"] == 1
+    legacy = scored_summary(raw, task, legacy_deepswe_scores=True)
+    assert legacy["validity"] == "complete" and legacy["accuracy"] == 0
+    assert "verifier_apply_failed_attempts" not in legacy
+    (other, _), _ = parse_output(raw, {"AutomationBench": ["a", "b"]}, "AutomationBench")
+    assert other["status"] == "success" and other["score"] == 0
+
+
 def test_explicit_owned_collection_and_unique_execution_directory():
     config = {
         "adaptor_revision": CURRENT_ADAPTOR,

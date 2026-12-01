@@ -18,6 +18,7 @@ from autoeval.catalog.adaptor_versions import CURRENT_ADAPTOR
 from autoeval.catalog.datasets import canonical_manifest, read_manifest, storage, write_manifest
 from autoeval.infrastructure.models import EvaluationRun
 from autoeval.reporting.models import CaseExecutionRecord, UnifiedCollection
+from autoeval.reporting.result_identity import DEEPSWE_APPLY_FAILED, deepswe_apply_failed
 
 
 def read_raw_output(settings, artifact):
@@ -62,7 +63,9 @@ def timestamp(value, issues, name):
         return None
 
 
-def parse_output(raw: bytes, expected: dict[str, list[str]], default_dataset=None):
+def parse_output(
+    raw: bytes, expected: dict[str, list[str]], default_dataset=None, *, legacy_deepswe_scores=False
+):
     if len(raw) > 16 * 1024 * 1024:
         raise ValueError("Unified result exceeds 16 MB")
 
@@ -96,6 +99,7 @@ def parse_output(raw: bytes, expected: dict[str, list[str]], default_dataset=Non
     ):
         raise ValueError("Case count mismatch")
     normalized, identities = [], set()
+    invalid_attempts = 0
     for case in cases:
         if not isinstance(case, dict):
             raise ValueError("Invalid case")  # noqa: TRY004 -- contract validation
@@ -119,6 +123,16 @@ def parse_output(raw: bytes, expected: dict[str, list[str]], default_dataset=Non
         if status not in {"success", "failed", "other"}:
             raise ValueError("Unknown case status")
         issues = []
+        score = finite(case.get("score"), "score")
+        if (
+            dataset == "DeepSWE"
+            and body["subcommand"] == "harbor_agent"
+            and not legacy_deepswe_scores
+            and deepswe_apply_failed(case)
+        ):
+            invalid_attempts += 1
+            issues.append(DEEPSWE_APPLY_FAILED)
+            status, score = "failed", None
         start = timestamp(case.get("started_at"), issues, "started_at")
         end = timestamp(case.get("finished_at"), issues, "finished_at")
         duration = finite(case.get("duration_sec"), "duration_sec")
@@ -133,7 +147,7 @@ def parse_output(raw: bytes, expected: dict[str, list[str]], default_dataset=Non
                 "sample_id": sample,
                 "attempt_no": attempt,
                 "status": status,
-                "score": finite(case.get("score"), "score"),
+                "score": score,
                 "tool_started_at": case.get("started_at"),
                 "tool_finished_at": case.get("finished_at"),
                 "duration_sec": duration,
@@ -141,6 +155,7 @@ def parse_output(raw: bytes, expected: dict[str, list[str]], default_dataset=Non
                 "output_tokens": finite(case.get("output_tokens"), "output_tokens", True),
                 "statistics_source": "autoeval-adaptor.unified.v1",
                 "diagnostics": issues,
+                **({"error_code": DEEPSWE_APPLY_FAILED} if DEEPSWE_APPLY_FAILED in issues else {}),
                 "raw": case,
             }
         )
@@ -188,6 +203,8 @@ def parse_output(raw: bytes, expected: dict[str, list[str]], default_dataset=Non
         "gate_status": "not_applicable",
         "adaptor_revision": CURRENT_ADAPTOR,
     }
+    if "DeepSWE" in expected and body["subcommand"] == "harbor_agent" and not legacy_deepswe_scores:
+        summary["verifier_apply_failed_attempts"] = invalid_attempts
     return normalized, summary
 
 
@@ -282,7 +299,7 @@ async def archive_output(
                     sha256=evidence_sha,
                     error_code=None
                     if case["status"] == "success"
-                    else "UPSTREAM_EXECUTION_FAILURE",
+                    else case.get("error_code", "UPSTREAM_EXECUTION_FAILURE"),
                     tool_metadata={k: v for k, v in case.items() if k != "raw"},
                 )
             )

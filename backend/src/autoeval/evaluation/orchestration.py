@@ -686,10 +686,10 @@ async def archive_terminal_child(
                     append_attempts=round_id is not None,
                 ),
             )
-        except InvalidUnifiedOutput:
+        except InvalidUnifiedOutput as exc:
             summary = {
                 "validity": "failed",
-                "reason": "Result identity or evidence validation failed; raw result preserved",
+                "reason": f"Unified result validation failed ({exc}). Raw result preserved.",
             }
         if child.payload["dataset"] == "GPQA":
             summary = gpqa_report_summary(summary, unified, child.payload)

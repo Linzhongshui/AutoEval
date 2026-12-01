@@ -35,14 +35,14 @@ def read_raw_output(settings, artifact):
         client.close()
 
 
-def finite(value, name, integer=False):
+def finite(value, name, integer=False, *, signed=False):
     if value is None:
         return None
     if (
         isinstance(value, bool)
         or not isinstance(value, (int, float))
         or not math.isfinite(value)
-        or value < 0
+        or (value < 0 and not signed)
         or (integer and not isinstance(value, int))
     ):
         raise ValueError("Invalid numeric field: " + name)
@@ -95,8 +95,10 @@ def parse_output(raw: bytes, expected: dict[str, list[str]], default_dataset=Non
         or body["case_count"] != len(cases)
     ):
         raise ValueError("Case count mismatch")
+    harbor = body["subcommand"] == "harbor_agent"
     normalized, identities = [], set()
-    for case in cases:
+    for index, case in enumerate(cases):
+        path = f"cases[{index}]"
         if not isinstance(case, dict):
             raise ValueError("Invalid case")  # noqa: TRY004 -- contract validation
         dataset, sample = case.get("dataset") or default_dataset, case.get("case_id")
@@ -110,7 +112,7 @@ def parse_output(raw: bytes, expected: dict[str, list[str]], default_dataset=Non
             or type(attempt) is not int
             or attempt < 1
         ):
-            raise ValueError("Case identity does not match frozen manifest")
+            raise ValueError(f"Case identity does not match frozen manifest at {path}")
         identity = (dataset, sample, attempt)
         if identity in identities:
             raise ValueError("Duplicate case attempt")
@@ -121,24 +123,29 @@ def parse_output(raw: bytes, expected: dict[str, list[str]], default_dataset=Non
         issues = []
         start = timestamp(case.get("started_at"), issues, "started_at")
         end = timestamp(case.get("finished_at"), issues, "finished_at")
-        duration = finite(case.get("duration_sec"), "duration_sec")
+        duration = finite(case.get("duration_sec"), f"{path}.duration_sec")
         if start and end:
             if end < start:
                 issues.append("reversed_tool_time")
             elif duration is not None and abs((end - start).total_seconds() - duration) > 0.01:
                 issues.append("duration_mismatch")
+        score = finite(case.get("score"), f"{path}.score", signed=harbor)
+        penalty = score is not None and score < 0
+        if penalty:
+            issues.append("negative_reward")
         normalized.append(
             {
                 "dataset_key": dataset,
                 "sample_id": sample,
                 "attempt_no": attempt,
                 "status": status,
-                "score": finite(case.get("score"), "score"),
+                "score": 0.0 if penalty else score,
+                **({"score_raw": score} if penalty else {}),
                 "tool_started_at": case.get("started_at"),
                 "tool_finished_at": case.get("finished_at"),
                 "duration_sec": duration,
-                "input_tokens": finite(case.get("input_tokens"), "input_tokens", True),
-                "output_tokens": finite(case.get("output_tokens"), "output_tokens", True),
+                "input_tokens": finite(case.get("input_tokens"), f"{path}.input_tokens", True),
+                "output_tokens": finite(case.get("output_tokens"), f"{path}.output_tokens", True),
                 "statistics_source": "autoeval-adaptor.unified.v1",
                 "diagnostics": issues,
                 "raw": case,
@@ -182,7 +189,7 @@ def parse_output(raw: bytes, expected: dict[str, list[str]], default_dataset=Non
             if any(c["output_tokens"] is not None for c in normalized)
             else None,
         },
-        "upstream_total_score": finite(body.get("total_score"), "total_score"),
+        "upstream_total_score": finite(body.get("total_score"), "total_score", signed=harbor),
         "score_source": body.get("score_source"),
         "metric_conversion": "not_verified",
         "gate_status": "not_applicable",

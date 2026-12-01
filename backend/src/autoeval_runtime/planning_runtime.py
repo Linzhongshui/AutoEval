@@ -411,7 +411,7 @@ def verify_tool(spec):
         raise ValueError("Absolute tool root required")
     revision = (
         subprocess.run(
-            ["git", "-C", str(root), "rev-parse", "HEAD"],
+            ["git", "-c", f"safe.directory={root}", "-C", str(root), "rev-parse", "HEAD"],
             capture_output=True,
             check=True,
             timeout=10,
@@ -541,13 +541,13 @@ def job_outputs(folder, credential):
 
     def walk():
         for root in OUTPUT_ROOTS:
-            output = folder / root
+            output = performance_adapter.job_output_dir(folder) if root == "output" else folder / root
             if output.is_dir() and not output.is_symlink():
-                yield from os.fwalk(output, follow_symlinks=False)
+                for directory, dirs, names, parent in os.fwalk(output, follow_symlinks=False):
+                    yield Path(root) / Path(directory).relative_to(output), dirs, names, parent
 
-    for directory, dirs, names, parent in walk():
+    for relative, dirs, names, parent in walk():
         dirs.sort()
-        relative = Path(directory).relative_to(folder)
         for name in sorted(names):
             path = (relative / name).as_posix()
             if (credential and credential in path) or AUTH.search(path):
@@ -1013,6 +1013,9 @@ def execute(folder, spec):
             finally:
                 probe_module._run_level = original_level
         config = spec["compilation"]["config"]
+        # Keep the public directory entry in the ephemeral job tree. The browser
+        # opens the verified bind source for this entry when a mount is recorded.
+        (folder / "output").mkdir(exist_ok=True)
         if config["subcommand"] in {"agentx", "llm_perf"} and config["params"].get("kind") in {"agentx", "inference"}:
             verify_tool(spec)
             return performance_adapter.execute(config["params"], folder, key)
@@ -1024,7 +1027,7 @@ def execute(folder, spec):
         if spec.get("skip_aisbench_warmup"):
             executable = config["params"].get("python_executable") or sys.executable
             config["params"]["python_executable"] = aisbench_without_warmup(folder, executable)
-        output = folder / "output"
+        output = performance_adapter.job_output_dir(folder)
         output.mkdir(exist_ok=True)
         config["params"]["work_dir"] = str(output)
         config_path = private / "private-config.json"

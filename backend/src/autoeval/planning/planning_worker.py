@@ -80,6 +80,10 @@ async def preflight_isolated_task(sessions, settings, job_id, item, check, repor
         adapter = await isolated_transport(
             session, settings, resource_id, uuid.uuid5(job_id, item["task_id"]), frozen
         )
+    from autoeval.planning.output_mount import probe_output_path
+
+    adapter.host_output_path = probe_output_path(uuid.uuid5(job_id, item["task_id"]))
+    adapter.output_probe = True
     container_id = None
     try:
         await report("preparing", item)

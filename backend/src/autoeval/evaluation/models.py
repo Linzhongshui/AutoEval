@@ -90,6 +90,7 @@ class DatasetExecutionEnvironment(Base):
     )
     resource_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("ssh_resource_binding.id"))
     template: Mapped[dict] = mapped_column(JSONB)
+    host_output_path: Mapped[str | None] = mapped_column(String(256))
     container_id: Mapped[str | None] = mapped_column(String(64))
     state: Mapped[str] = mapped_column(String(24), index=True)
 
@@ -150,6 +151,7 @@ class ExecutionShardEnvironment(Base):
     )
     resource_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("ssh_resource_binding.id"))
     template: Mapped[dict] = mapped_column(JSONB)
+    host_output_path: Mapped[str | None] = mapped_column(String(256))
     container_id: Mapped[str | None] = mapped_column(String(64))
     state: Mapped[str] = mapped_column(String(24), index=True)
     cleanup_attempted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

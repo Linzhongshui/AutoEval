@@ -175,7 +175,7 @@ def masked_slice(raw, start, end, fingerprint, *, continuation=False):
     return b"".join(visible)
 
 
-def output_files(job, offset, fingerprint):
+def output_files(job, offset, fingerprint, output_mount=None):
     """List leaf entries under the tool work directories without following links."""
     entries = []
     seen = 0
@@ -186,7 +186,8 @@ def output_files(job, offset, fingerprint):
 
     def walk_output(root):
         try:
-            fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=job)
+            path = output_mount if root == "output" and output_mount else root
+            fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=job)
         except (FileNotFoundError, NotADirectoryError):
             return
         try:
@@ -275,8 +276,12 @@ def browse_job(root, request):
                 return {"state": "protected"}
         except FileNotFoundError:
             return {"state": "pending" if "store" in request else "unverified"}
+        output_mount = request.get("output_mount")
+        if output_mount and ("store" in request or Path(output_mount).name != key
+                             or Path(output_mount).parent.parent != Path("/data/autoeval/outputs")):
+            return {"state": "unverified"}
         if request.get("view") == "outputs":
-            return output_files(job, request.get("offset", 0), fingerprint)
+            return output_files(job, request.get("offset", 0), fingerprint, output_mount)
         if request.get("view") == "log":
             try:
                 fd = opened("tool.log", job)
@@ -287,7 +292,8 @@ def browse_job(root, request):
         else:
             fd = job
             for i, name in enumerate(parts):
-                fd = opened(name, fd, directory=i < len(parts) - 1)
+                path = output_mount if i == 0 and name == "output" and output_mount else name
+                fd = opened(path, fd, directory=i < len(parts) - 1)
         info = os.fstat(fd)
         if stat.S_ISDIR(info.st_mode):
             if request.get("view") in {"preview", "log", "download-part"}:

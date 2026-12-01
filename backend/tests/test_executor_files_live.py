@@ -348,7 +348,8 @@ async def test_isolated_live_outputs_over_ssh(monkeypatch):
                 payload={"assigned_resource_id": str(resource), "execution_template": template},
             )
             env = SimpleNamespace(
-                resource_id=resource, state="ready", container_id=container, template=template
+                resource_id=resource, state="ready", container_id=container, template=template,
+                host_output_path=None,
             )
             session = AsyncMock()
             session.get.return_value = env

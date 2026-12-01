@@ -181,7 +181,7 @@ async def execute(sessions, settings, run_id, heartbeat=lambda: None, *, round_i
             if storage:
                 adapters[child.id].debug_storage = storage
         target = await session.get(TargetBinding, inputs["target_id"])
-        secret = FileSecretStore(settings.secret_store_path).get(target.credential_ref)
+        secret = FileSecretStore(settings.secret_store_path).model_key(target.credential_ref)
     while True:
         heartbeat()
         async with sessions() as session:
@@ -584,11 +584,10 @@ async def archive_terminal_child(
             )
             if existing_log is None:
                 observed_log = await log_reader(job)
-                content = (
-                    observed_log["content"]
-                    .replace(secret, "[REDACTED]")
-                    .replace(child_secret, "[REDACTED]")
-                )
+                content = observed_log["content"]
+                for value in (secret, child_secret):
+                    if value:
+                        content = content.replace(value, "[REDACTED]")
                 file = {
                     "path": "job.log",
                     "content": content,
@@ -629,10 +628,13 @@ async def archive_terminal_child(
         )
     if state == "succeeded" and collected.get("unified_result") is None:
         raise ValueError("Successful job has no unified result")
-    if any(collected.get(key) for key in ("native_files", "harbor_native_trials", "harbor_details")):
+    if any(collected.get(key) for key in ("native_files", "harbor_native_trials", "harbor_details", "job_outputs")):
         from autoeval.planning.planning_observations import archive_native
 
-        await archive_native(sessions, settings, run_id, child, collected, child_secret)
+        await keep_heartbeat(heartbeat, archive_native(
+            sessions, settings, run_id, child, collected, child_secret, adapter=adapter,
+            model_secret=secret,
+        ))
     if collected.get("unified_result") is None and collected.get("harbor_native_trials"):
         from autoeval.reporting.result_identity import recover_cancelled_harbor_cases
 

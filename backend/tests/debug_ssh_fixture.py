@@ -40,6 +40,8 @@ def docker_ssh_fixture(allowed):
             args = shlex.split(command.decode())
             if args[:2] == ["docker", "inspect"]:
                 ok = args[2:-1] in ([], ["--type", "container"]) and args[-1] in allowed
+            elif args[:5] == ["docker", "ps", "-aq", "--no-trunc", "--filter"]:
+                ok = len(args) == 6 and any(args[5] == "name=^/" + name + "$" for name in allowed)
             elif args[:2] == ["docker", "exec"]:
                 offset = 3 if args[2:3] == ["-i"] else 2
                 ok = args[offset] in allowed
@@ -56,21 +58,26 @@ def docker_ssh_fixture(allowed):
                 wire.add_server_key(host_key)
                 session = Interface()
                 wire.start_server(server=session)
-                channel = wire.accept(10)
-                if channel is None or not session.ready.wait(10):
-                    return
-                with channel:
-                    result = subprocess.run(
-                        session.args,
-                        input=channel.makefile("rb").read(),
-                        capture_output=True,
-                        timeout=30,
-                        check=False,
-                    )
-                    channel.sendall(result.stdout)
-                    channel.sendall_stderr(result.stderr)
-                    channel.send_exit_status(result.returncode)
-                    channel.shutdown_write()
+                while wire.is_active():
+                    channel = wire.accept(1)
+                    if channel is None:
+                        continue
+                    with channel:
+                        if not session.ready.wait(10):
+                            return
+                        args = session.args
+                        session.ready.clear()
+                        result = subprocess.run(
+                            args,
+                            input=channel.makefile("rb").read(),
+                            capture_output=True,
+                            timeout=30,
+                            check=False,
+                        )
+                        channel.sendall(result.stdout)
+                        channel.sendall_stderr(result.stderr)
+                        channel.send_exit_status(result.returncode)
+                        channel.shutdown_write()
 
     with socketserver.ThreadingTCPServer(("127.0.0.1", 0), Handler) as server:
         thread = threading.Thread(target=server.serve_forever, daemon=True)

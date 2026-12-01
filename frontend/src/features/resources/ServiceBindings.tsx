@@ -168,13 +168,13 @@ export function ServiceBindings({ onUse }: { onUse?: (id: string) => void }) {
     <label className="field-wide">{kind === "local" ? "本地服务 Base URL" : "厂商 API Base URL"}<input type="url" placeholder={kind === "local" ? "https://inference.example.com/v1" : "例如 https://api.deepseek.com"} value={baseUrl} onChange={e => setBaseUrl(e.target.value)} /></label>
     <p>{kind === "local" ? "填写测评机使用的 HTTP 或 HTTPS 基础地址，可包含端口。保存时不会连接模型服务。" : "使用已加入平台允许列表的 HTTPS 地址，填写模型列表和推理接口共用的基础路径。"}</p>
     <label>{kind === "local" ? "部署的模型名" : "厂商模型 ID"}<input placeholder={kind === "local" ? "部署时指定的服务模型名" : "厂商接口使用的模型标识"} value={remoteModel} onChange={e => setRemoteModel(e.target.value)} /></label>
-    <label className="field-wide">{kind === "local" ? "本地服务访问密钥" : "厂商 API Key"}<input type="password" autoComplete="off" value={key} onChange={e => setKey(e.target.value)} /></label>
-    <button disabled={busy || !key || !versionId || !baseUrl.trim() || !remoteModel.trim()} onClick={() => perform(async () => {
-      const credential = await api<{ credential_ref: string }>("/credentials", { value: key });
+    <label className="field-wide">{kind === "local" ? "本地服务访问密钥（选填）" : "厂商 API Key"}<input type="password" autoComplete="off" value={key} onChange={e => setKey(e.target.value)} /></label>
+    <button disabled={busy || (kind === "official" && !key.trim()) || !versionId || !baseUrl.trim() || !remoteModel.trim()} onClick={() => perform(async () => {
+      const credential = key.trim() ? await api<{ credential_ref: string }>("/credentials", { value: key }) : undefined;
       setKey("");
       const target = await api<{ id: string }>("/target-bindings", {
         model_version_id: versionId, service_kind: kind, base_url: baseUrl.trim(), remote_model: remoteModel.trim(),
-        credential_ref: credential.credential_ref,
+        credential_ref: credential?.credential_ref,
       });
       await refresh(); setTargetId(target.id); setMessage("服务绑定已保存，尚未检测。");
     })}>保存服务绑定</button>

@@ -44,7 +44,7 @@ class TargetInput(BaseModel):
     service_kind: ServiceKind | None = None
     base_url: str = Field(max_length=2048)
     remote_model: str = Field(min_length=1, max_length=128)
-    credential_ref: str = Field(pattern=r"^[0-9a-f]{32}$")
+    credential_ref: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
 
 
 def validate_url(url: str, allowed_hosts: list[str]) -> str:
@@ -83,7 +83,7 @@ async def probe_model_list(
 ) -> tuple[str, dict]:
     # No redirects: an upstream must never redirect Authorization to another host.
     async with client.stream(
-        "GET", base_url + "/models", headers={"Authorization": f"Bearer {key}"}
+        "GET", base_url + "/models", headers={"Authorization": f"Bearer {key}"} if key else {}
     ) as response:
         if response.status_code != 200:
             return "upstream_error", {"http_status": response.status_code}
@@ -126,7 +126,10 @@ async def create_target(body: TargetInput, request: Request):
             raise HTTPException(422, "请填写本地模型服务的 HTTP 或 HTTPS 基础地址") from exc
         raise HTTPException(422, "模型服务地址须使用允许列表中的 HTTPS 主机和默认 HTTPS 端口") from exc
     try:
-        FileSecretStore(settings.secret_store_path).get(body.credential_ref)
+        if body.credential_ref:
+            FileSecretStore(settings.secret_store_path).get(body.credential_ref)
+        elif body.service_kind != "local":
+            raise HTTPException(422, "请登记模型服务的访问密钥")
     except (ValueError, OSError) as exc:
         raise HTTPException(422, "平台无法读取该服务的凭据引用，请重新登记密钥") from exc
     try:
@@ -138,7 +141,7 @@ async def create_target(body: TargetInput, request: Request):
                 base_url=base_url,
                 service_kind=body.service_kind,
                 remote_model=body.remote_model,
-                credential_ref=body.credential_ref,
+                credential_ref=body.credential_ref or "",
             )
             session.add(target)
             await session.flush()
@@ -185,7 +188,7 @@ async def check_connection(target_id: uuid.UUID, request: Request, body: ModelCo
                 raise HTTPException(409, "本地模型服务由测评执行环境访问，平台不发起连接检测")
             validate_url(target.base_url, settings.allowed_model_hosts)
             try:
-                key = FileSecretStore(settings.secret_store_path).get(target.credential_ref)
+                key = FileSecretStore(settings.secret_store_path).model_key(target.credential_ref)
                 if resource_id is not None:
                     resource = await session.get(SSHResourceBinding, resource_id)
                     if resource is None:
@@ -301,6 +304,8 @@ async def update_service(target_id: uuid.UUID, body: ServiceUpdate, request: Req
             raise HTTPException(404, "Target not found")
         target.service_name = body.service_name.strip()
         if body.service_kind is not None:
+            if body.service_kind == "official" and not target.credential_ref:
+                raise HTTPException(422, "官方 API 需要访问密钥")
             target.service_kind = body.service_kind
         target.archived = body.archived
     return {"data": {"id": str(target_id)}, "request_id": request.state.request_id}
@@ -329,7 +334,7 @@ async def deduplicate_services(request: Request):
 
         for target in rows:
             try:
-                digest = hashlib.sha256(store.get(target.credential_ref).encode()).digest()
+                digest = hashlib.sha256(store.model_key(target.credential_ref).encode()).digest()
             except (OSError, ValueError):
                 skipped += 1
                 continue

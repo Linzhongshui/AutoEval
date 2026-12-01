@@ -265,7 +265,7 @@ async def execute_report_analysis(analysis_id: str, retry_count: int = 0):
         if not identity["running"] or identity["image_id"] != resource.image_id:
             raise ValueError("Analysis executor identity changed")
         credential = await asyncio.to_thread(
-            FileSecretStore(settings.secret_store_path).get, target.credential_ref
+            FileSecretStore(settings.secret_store_path).model_key, target.credential_ref
         )
         from autoeval.billing.transport import budget_ignored, execution_route
 

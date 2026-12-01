@@ -105,6 +105,30 @@ docker tag alpine@sha256:5b10f432ef3da1b8d4c7eb6c487f2f5a8f096bc91145e68878dd4a5
 
 备份执行资源配置文件后，以一次原子替换同时更新 Harbor executor 的 `image_id` 和 `rootless_docker_helper`。镜像 ID 通过 `docker image inspect` 获取。回滚时恢复备份文件，并从 API 和执行 worker 分别核对两项配置。已提交任务引用自己的冻结快照，回滚或切换资源配置时应先核对该资源上仍在等待或执行的任务。
 
+### DeepSWE Case 镜像离线缓存
+
+在持有全部 Case 镜像的 SSH 宿主机上，从仓库根目录执行下列命令。将 `TASKS` 指向含有各 Case `task.toml` 的目录，`NEW_CACHE` 指向尚未创建的版本目录。导出需要 Docker、本机 Python 3.11+ 或带 tomli 的 Python 3.9+，以及容纳导出文件和 Docker 临时数据的磁盘空间。
+
+```sh
+python3 deploy/executors/deepswe/image-cache/prepare.py "$TASKS" "$NEW_CACHE"
+```
+
+准备工具逐个核对数据集声明的完整标签，用一次 `docker save` 保存共享层，并在归档内校验各标签对应的镜像配置摘要。成功后目录中会出现 `images.tar` 和 `index.json`。更新数据集或镜像时使用新目录，保留旧快照引用的目录。
+
+将[离线 Docker 入口](../deploy/executors/deepswe/image-cache/docker)以可执行权限安装到宿主机的版本化路径。备份目标资源的 Harbor 执行模板，更新其 `readonly_mounts`，并确认 API 与执行 Worker 都读取更新后的模板。
+
+| 宿主机来源 | 容器内只读目标 |
+| --- | --- |
+| 新缓存目录 | `/opt/autoeval-cache/deepswe` |
+| 新离线 Docker 入口 | `/opt/autoeval-r13/bin/docker` |
+| 原有 Docker 包装脚本 | `/opt/autoeval-cache/docker-base` |
+
+原包装脚本依赖的 AutomationBench 镜像包、探测镜像、网络 sidecar 和任务独立 Docker socket 继续沿用资源配置。容器内需要 Python 3.9+，且 PATH 应优先解析到新的 Docker 入口。Harbor 检查预构建镜像或启动 DeepSWE Compose 服务时，入口经任务 socket 核对镜像 ID，缺失时从只读归档按索引导入所需层。任务内的并发导入使用文件锁，DeepSWE 的 `compose up` 使用 `--pull never`。缓存条目缺失、导入失败或镜像 ID 不匹配会返回错误。
+
+在新建的独立任务引擎上，用两个不同标签核对镜像 ID 并启动断网容器。再用缺失标签验证 Compose 启动失败。发布回退时恢复原模板的挂载清单。
+
+2026-12-01，SSH 节点 `179.214.2.3` 的新 Harbor 模板使用 `/home/chenluwen/.autoeval/deepswe-case-cache-20261201-360ec3dd/cache`。113 个标签均与宿主机镜像 ID 一致。同级目录的 `full-smoke.log` 记录了 `abs-module-cache-flags`、`aiomonitor-task-snapshots-diff` 的断网容器启动和缺失标签检查，`planning-container.before.json` 保存切换前的配置。该验证未调用模型。
+
 ### R13 GPQA 与 MMMU-Pro 数据挂载
 
 任务 b06c2bbf 冻结的 GPQA 执行模板没有数据挂载，MMMU-Pro 只挂载了 `/home/yanhe/agent_deps`。原镜像不包含配置指定的本地数据，原生加载器因缺少路径无法读取数据。服务器已为两个 AISBench executor 增加只读绑定，并保留原有依赖挂载。

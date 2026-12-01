@@ -139,7 +139,7 @@ async def run_smoke(target_id, resource_id):
                 operation_key="request-1",
             ),
         )
-        credential = FileSecretStore(settings.secret_store_path).get(target.credential_ref)
+        credential = FileSecretStore(settings.secret_store_path).model_key(target.credential_ref)
         result = await asyncio.to_thread(
             invoke,
             settings,

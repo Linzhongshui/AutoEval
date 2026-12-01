@@ -32,7 +32,7 @@ def analyze(payload, *, transport=None):
                       trust_env=not payload.get('budget_proxy', False)) as client:
         response = client.post(
             base + "/chat/completions",
-            headers={"Authorization": "Bearer " + payload["api_key"]},
+            headers={"Authorization": "Bearer " + payload["api_key"]} if payload["api_key"] else {},
             json={
                 "model": payload["model"],
                 "messages": [{"role": "user", "content": prompt}],

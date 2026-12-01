@@ -21,7 +21,12 @@ def test_confirm_from_original_task(operation):
     def api(route):
         path = route.request.url.split("/api/autoeval/v1", 1)[-1].split("?", 1)[0]
         data = []
-        if path == "/evaluation-tasks":
+        if path == "/auth/me":
+            data = {
+                "id": "fixture-user", "provider": "local", "login": "fixture",
+                "display_name": "Fixture", "role": "regular",
+            }
+        elif path == "/evaluation-tasks":
             data = [
                 {
                     "id": "task",
@@ -73,9 +78,12 @@ def test_confirm_from_original_task(operation):
                     },
                 ]
             }
-        elif path == "/runs/task/monitor/log" and "shard_id=" in route.request.url:
-            assert "round_number=2" in route.request.url and "shard_id=shard" in route.request.url
-            data = {"content": "已归档的分片日志"}
+        elif path == base + "/jobs":
+            data = [{"id": "g", "dataset": "GPQA", "round": 1},
+                    {"id": "shard", "dataset": "GPQA", "round": 2}]
+        elif path == base + "/jobs/shard/log":
+            data = {"state": "text", "content": "已归档的分片日志", "source": "archive",
+                    "sha256": "a" * 64, "start": 0, "end": 24, "size": 24}
         elif path == "/runs/task/monitor/log":
             data = {"content": "任务日志", "sha256": "a" * 64}
         route.fulfill(status=200, json={"data": data, "next_offset": None, "total": 0})

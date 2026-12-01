@@ -109,8 +109,8 @@ def child(root, job):
     request = json.loads((job / "request.json").read_text())
     validate_budget(request)
     key = request.pop("api_key")
-    if not isinstance(key, str) or not key:
-        raise ValueError("Credential missing")
+    if not isinstance(key, str):
+        raise TypeError("Invalid credential type")
     config = request["config"]
     config["params"]["api_key"] = key
     path = job / "input.json"
@@ -135,7 +135,7 @@ def child(root, job):
             text=True,
         )
         for line in proc.stdout:
-            log.write(line.replace(key, "[REDACTED]"))
+            log.write(line.replace(key, "[REDACTED]") if key else line)
             log.flush()
         code = proc.wait()
     # Sanitise generated tool configuration before any archival or collection.
@@ -143,7 +143,7 @@ def child(root, job):
         if item.is_file() and not item.is_symlink() and item.stat().st_size < 16 * 1024 * 1024:
             try:
                 text = item.read_text()
-                if key in text:
+                if key and key in text:
                     item.write_text(text.replace(key, "[REDACTED]"))
             except (UnicodeError, OSError):
                 pass

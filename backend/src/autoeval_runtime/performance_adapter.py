@@ -134,18 +134,23 @@ def check_environment(params):
 
 
 def execute(params, folder, key):
+    if __package__:
+        from .planning_runtime import capture_tool_log
+    else:
+        from planning_runtime import capture_tool_log
+
     env = {**os.environ, "HF_HUB_OFFLINE": "1"}
     env["PYTHONPATH"] = os.pathsep.join(
         filter(None, [str(Path(__file__).parent), env.get("PYTHONPATH")])
     )
     env["AISBENCH_AGENTX_API_KEY" if params["kind"] == "agentx" else "AE_PERFORMANCE_KEY"] = key
-    # AISBench owns its native logs. Do not forward config dumps into ordinary platform logs.
+    # Keep redacted tool output in the owned job directory.
     with subprocess.Popen(
         arguments(params, folder),
         cwd=params["ais_bench_root"],
         env=env,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
     ) as process:
         observation = {
             "job_id": folder.name,
@@ -160,20 +165,21 @@ def execute(params, folder, key):
         temporary.write_text(json.dumps(observation))
         temporary.replace(folder / "progress.json")
         output = folder / "output"
-        while True:
-            try:
-                status = process.wait(timeout=10)
-                break
-            except subprocess.TimeoutExpired:
-                if next(output.glob("*/performances/*/*_summary.csv"), None) or next(
-                    output.glob("*/performances/*/synthetic.csv"), None
-                ):
-                    observation["stage"] = "native_summary"
-                elif next(output.glob("*/performances/*/execution_plan.redacted.json"), None):
-                    observation["stage"] = "replay_plan_ready"
-                observation["observed_at"] = datetime.now(UTC).isoformat()
-                temporary.write_text(json.dumps(observation))
-                temporary.replace(folder / "progress.json")
+
+        def publish():
+            if next(output.glob("*/performances/*/*_summary.csv"), None) or next(
+                output.glob("*/performances/*/synthetic.csv"), None
+            ):
+                observation["stage"] = "native_summary"
+            elif next(output.glob("*/performances/*/execution_plan.redacted.json"), None):
+                observation["stage"] = "replay_plan_ready"
+            observation["observed_at"] = datetime.now(UTC).isoformat()
+            temporary.write_text(json.dumps(observation))
+            temporary.replace(folder / "progress.json")
+
+        with (folder / "tool.log").open("wb") as log:
+            capture_tool_log(process, log, key, publish)
+        status = process.wait()
         observation.update(
             stage="collecting",
             observed_at=datetime.now(UTC).isoformat(),

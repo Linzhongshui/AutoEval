@@ -26,6 +26,10 @@ class FileSecretStore:
             stream.write(secret)
         return reference
 
+    def model_key(self, reference: str) -> str:
+        """An empty binding reference represents a local endpoint without authentication."""
+        return "" if reference == "" else self.get(reference)
+
     def get(self, reference: str) -> str:
         if not re.fullmatch(r"[0-9a-f]{32}", reference):
             raise ValueError("Invalid credential reference")

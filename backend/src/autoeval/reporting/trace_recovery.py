@@ -118,7 +118,7 @@ async def recover(args):
                 target = await db.get(
                     TargetBinding, uuid.UUID(snapshot.canonical_body["target_id"])
                 )
-                model_secret = FileSecretStore(settings.secret_store_path).get(
+                model_secret = FileSecretStore(settings.secret_store_path).model_key(
                     target.credential_ref
                 )
                 rows = (
@@ -161,7 +161,7 @@ async def recover(args):
                     row, case = by_sample[sample]
                     artifact = bundle.read(trial)
                     if model_secret and any(
-                        model_secret in value for value in artifact["files"].values()
+                        model_secret and model_secret in value for value in artifact["files"].values()
                     ):
                         raise ValueError("Credential found in native artifact; recovery stopped")
                     scored = scores[sample]

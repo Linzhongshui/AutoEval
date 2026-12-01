@@ -452,3 +452,14 @@ async def test_performance_submission_and_report_catalog_postgres(tmp_path, monk
                 assert empty["data"] == [] and empty["total"] == 1
         finally:
             await tx.rollback()
+
+@pytest.mark.skipif(os.name != "posix", reason="The performance executor runs in a Linux container")
+def test_performance_job_records_redacted_combined_output(tmp_path, monkeypatch):
+    import sys
+
+    program = "import sys; print('fixed-fixture-key', flush=True); print('tool warning', file=sys.stderr)"
+    monkeypatch.setattr(adapter, "arguments", lambda *_: [sys.executable, "-c", program])
+    assert adapter.execute({"ais_bench_root": str(tmp_path), "kind": "inference"}, tmp_path,
+                           "fixed-fixture-key") == {"tool_exit_code": 0}
+    assert (tmp_path / "tool.log").read_text().splitlines() == ["[REDACTED]", "tool warning"]
+    assert json.loads((tmp_path / "progress.json").read_text())["snapshot_kind"] == "final"

@@ -213,7 +213,7 @@ async def execute_gpqa_exploration(run_id: str, resume: bool = False):
             if record.state == "succeeded":
                 predictions.append(evidence["response"])
                 references.append(sample["native_sample"]["answer"])
-        credential = FileSecretStore(settings.secret_store_path).get(credential_ref)
+        credential = FileSecretStore(settings.secret_store_path).model_key(credential_ref)
         if initial_state in {"accepted", "queued", "preparing", "running"}:
             await transition(sessions, identifier, "running")
         for expected in frozen["samples"]:

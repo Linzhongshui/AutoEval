@@ -1,7 +1,7 @@
 import { TableWrap } from "../../shared/ui/TableWrap";
 import { formatScore, formatDuration } from "../../shared/format";
 import { ExecutorFiles } from "./ExecutorFiles";
-import { MonitorSnapshots, RunLog, RunProgress } from "./RunMonitor";
+import { MonitorSnapshots, RunProgress } from "./RunMonitor";
 import { SearchableSelect } from "../../shared/ui/SearchableSelect";
 import { CopyIdentifier } from "../../shared/ui/CopyIdentifier";
 import { SubmissionReview } from "./SubmissionReview";
@@ -50,6 +50,13 @@ export function EvaluationRuns({ runId = "", initialTarget = "", allowSubmit = f
   const [next, setNext] = useState<number | null>(null);
   const [listLoading, setListLoading] = useState(true);
   const [listError, setListError] = useState("");
+  const [selectedJob, selectJob] = useState("");
+  const logSection = useRef<HTMLDivElement>(null);
+  function showShardLog(id: string) {
+    selectJob(id);
+    logSection.current?.focus({ preventScroll: true });
+    logSection.current?.scrollIntoView({ block: "nearest" });
+  }
   const [detailTab, setDetailTab] = useState("运行概览");
   const [detail, setDetail] = useState<RunDetail | null>(null);
   const [reportEvidence, setReportEvidence] = useState<unknown>(null);
@@ -115,7 +122,7 @@ export function EvaluationRuns({ runId = "", initialTarget = "", allowSubmit = f
     },
     { enabled: Boolean(runId) && (!terminal(detail?.state || "") || Boolean(detail?.datasets?.some(d => d.execution_environment?.state === "cleanup_pending"))), intervalMs: 2000 },
   );
-  useEffect(() => { setDetail(null); setDetailError(""); setDetailTab("运行概览"); setCaseFilter(undefined); setReportEvidence(null); }, [runId]);
+  useEffect(() => { setDetail(null); selectJob(""); setDetailError(""); setDetailTab("运行概览"); setCaseFilter(undefined); setReportEvidence(null); }, [runId]);
 
   const action = async (kind: "cancel" | "cleanup") => {
     setBusy(true);
@@ -127,8 +134,12 @@ export function EvaluationRuns({ runId = "", initialTarget = "", allowSubmit = f
   const targetRows = withSelected(targets.rows.filter(eligibleTarget), target);
   const resourceRows = withSelected(resources.rows.filter((row) => resourceKind !== "customer_ssh" || row.native_tool_root), resource);
   const filteredRuns = runs;
-  const activeTab = detailTab === "测评产物" && !debugEnabled ? "运行概览" : detailTab;
-  const detailTabs = ["运行概览", "执行日志", ...(debugEnabled ? ["测评产物"] : []), "监控快照", "配置快照"];
+  const activeTab = detailTab;
+  const detailTabs = ["运行概览", "执行日志", "测评产物", "监控快照", "配置快照"];
+  const jobOutput = detail && <ExecutorFiles key={detail.id} runId={detail.id} currentRound={detail.current_round}
+    active={!terminal(detail.state)} logs={activeTab === "执行日志"} debug={debugEnabled}
+    selection={selectedJob} select={selectJob} datasets={[...new Set(detail.datasets?.map(d => d.dataset))]}
+    legacy={!detail.snapshot?.dataset_configurations?.length} />;
 
   const frozen = detail?.snapshot?.dataset_configurations?.find(row =>
     row.config?.subcommand === "agentx" || row.config?.subcommand === "llm_perf");
@@ -244,11 +255,11 @@ export function EvaluationRuns({ runId = "", initialTarget = "", allowSubmit = f
           </div>
           {detail.execution_unresolved && <p className="notice" role="alert">执行状态待查证，资源占用和已有记录已保留，请勿重复提交。</p>}
           {activeTab === "配置快照" ? <section data-testid="run-snapshot"><h3>本次配置快照</h3>{performanceTask ? <div className="task-overview-stats">{workload}</div> : <><dl className="detail-properties"><div><dt>执行参数</dt><dd>{detail.snapshot?.parameters ? Object.entries(detail.snapshot.parameters).map(([key, value]) => `${({output:"回答长度", concurrency:"并发数", temperature:"随机性", top_p:"候选范围", scope:"范围"} as Record<string,string>)[key] || key}：${String(value)}`).join("；") : "暂无信息"}</dd></div><div><dt>样本清单</dt><dd>{detail.snapshot?.manifest_id || "暂无信息"}</dd></div><div><dt>工具版本</dt><dd>{String(detail.snapshot?.tool?.revision || "暂无信息")}</dd></div><div><dt>在线 badcase 检测</dt><dd>{detail.snapshot?.online_badcase ? "开启（仅打标，不中断生成）" : "未启用"}</dd></div></dl><p className="muted">本次提交时冻结，后续配置修改不会影响历史任务。</p><dl className="detail-properties"><div><dt>模型</dt><dd>{detail.snapshot?.remote_model || "—"}</dd></div><div><dt>样本数</dt><dd>{detail.snapshot?.sample_count ?? "—"}</dd></div><div><dt>配置版本</dt><dd>{detail.snapshot?.config_version_id || "—"}</dd></div></dl></>}<ManagementDrawer title="查看完整快照与校验值"><pre className="snapshot">{JSON.stringify(detail.snapshot, null, 2)}</pre></ManagementDrawer></section> : activeTab === "测评产物" ? (
-            <ExecutorFiles key={detail.id} runId={detail.id} currentRound={detail.current_round} />
+            jobOutput
           ) : activeTab === "执行日志" ? (
             <>
-            {detail.follow_up_enabled && <ExecutionRounds key={`rounds-${detail.id}`} runId={detail.id} state={detail.state} />}
-            <RunLog key={`log-${detail.id}`} runId={detail.id} datasets={[...new Set(detail.datasets?.map(d => d.dataset))]} />
+            {detail.follow_up_enabled && <ExecutionRounds key={`rounds-${detail.id}`} runId={detail.id} state={detail.state} selectJob={showShardLog} />}
+            <div ref={logSection} tabIndex={-1}>{jobOutput}</div>
             <div className="detail-bottom-meta"><span data-testid="cleanup-state">资源清理：{cleanupStatus(detail.cleanup.state).label}</span>{["failed", "not_scheduled"].includes(detail.cleanup.state) && detail.report && <button disabled={busy} onClick={() => void action("cleanup")}>重试资源清理</button>}<ManagementDrawer title="任务标识与归档记录"><h3>状态记录</h3><ol>{detail.events?.map((event) => <li key={event.seq}>{time(event.created_at)} · {({ results_recovered: "结果恢复完成（未重跑）", accepted: "已接收", queued: "排队", preparing: "准备环境", running: "开始执行", aggregating: "汇总结果", completed: "执行完成", failed: "执行失败", cancelled: "取消确认", cancelling: "取消中", execution_unresolved: "结果待查证", execution_cleaned: "清理确认", execution_cleanup_pending: "等待清理" } as Record<string, string>)[event.type] || "状态变更"}</li>)}</ol><p>运行 ID：{detail.id}</p><CopyIdentifier value={detail.id} /><p>清理尝试：{detail.cleanup.attempt_count} 次</p><p data-testid="evaluation-validity">历史报告状态：{detail.report?.validity || "未归档"}</p><p>历史摘要不代表当前证据完整，成绩以报告核验结果为准。</p><pre className="snapshot" data-testid="evaluation-summary">{JSON.stringify(detail.report?.summary || {}, null, 2)}</pre></ManagementDrawer></div>
             </>
           ) : activeTab === "监控快照" ? (

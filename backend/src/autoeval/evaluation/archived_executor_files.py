@@ -11,6 +11,12 @@ from sqlalchemy import select
 
 from autoeval.catalog.datasets import read_manifest, storage
 from autoeval.evaluation.models import ExecutionShard
+from autoeval.evaluation.output_downloads import (
+    inline_file,
+    sanitized_file,
+    stored_file,
+    verified_file,
+)
 from autoeval.reporting.harbor_trace import FILES
 from autoeval.reporting.models import UnifiedArtifact, UnifiedCollection
 from autoeval_runtime.debug_files import (
@@ -91,7 +97,9 @@ def performance_preview(settings, ref):
     return {**binary_preview(first, 0, len(first), size, enabled), "archived": True}
 
 
-async def archived_files(session, settings, run_id, job, path, offset, *, directory=False):
+async def archived_files(
+    session, settings, run_id, job, path, offset, *, directory=False, download=False
+):
     collection_key = f"round-shard:{job.id}" if isinstance(job, ExecutionShard) else job.task_id
     collection = await session.scalar(
         select(UnifiedCollection).where(
@@ -110,6 +118,8 @@ async def archived_files(session, settings, run_id, job, path, offset, *, direct
     files = {}
     metadata = {}
     previews = {}
+    detail_aliases = {}
+    binary_allowed = getattr(settings, "environment", None) in {"development", "test"}
 
     def add(entries, archived_at):
         for name, content in entries:
@@ -135,7 +145,15 @@ async def archived_files(session, settings, run_id, job, path, offset, *, direct
                 "metadata_only": protected,
             }
             if not directory and path == name and not protected:
-                return await asyncio.to_thread(performance_preview, settings, ref)
+                if download:
+                    stream = await asyncio.to_thread(
+                        verified_file, settings, ref["object_key"], ref["sha256"], ref["size"]
+                    )
+                    return await asyncio.to_thread(sanitized_file, stream, binary_allowed)
+                preview = await asyncio.to_thread(performance_preview, settings, ref)
+                if preview["state"] == "text":
+                    preview["download_available"] = True
+                return preview
         for row in bundles:
             bundle = await asyncio.to_thread(read_manifest, settings, row)
             if bundle["child_id"] != str(job.id) or bundle["run_id"] != str(run_id):
@@ -153,6 +171,9 @@ async def archived_files(session, settings, run_id, job, path, offset, *, direct
                         continue
                     allowed = all(permitted(p) for p in parts)
                     state = item.get("state")
+                    if legacy_details and allowed:
+                        alias = "/".join(parts[parts.index("details") + 1 :])
+                        detail_aliases.setdefault(alias, set()).add(name)
                     metadata[name] = {
                         "size": item["size"],
                         "mtime": row.created_at.timestamp(),
@@ -162,6 +183,10 @@ async def archived_files(session, settings, run_id, job, path, offset, *, direct
                         if state == "protected":
                             return {"state": "protected", "size": item["size"]}
                         if state == "stored":
+                            if download and "file_sha256" in item:
+                                return await asyncio.to_thread(
+                                    stored_file, settings, run_id, job.id, item
+                                )
                             sha = item["preview_sha256"]
                             if not re.fullmatch("[0-9a-f]{64}", sha):
                                 raise ValueError("Invalid preview digest")
@@ -179,11 +204,36 @@ async def archived_files(session, settings, run_id, job, path, offset, *, direct
                                 or preview["state"] != "text"
                             ):
                                 raise ValueError("Invalid preview format")
-                            return {**preview, "archived": True}
+                            complete = preview["start"] == 0 and preview["end"] == item["size"]
+                            if download and not complete:
+                                return {"state": "not_archived", "live_path": name}
+                            if download:
+                                raw = (
+                                    bytes.fromhex(preview["content"])
+                                    if item.get("format") == "hex"
+                                    else preview["content"].encode()
+                                )
+                                return await asyncio.to_thread(inline_file, raw, binary_allowed)
+                            return {
+                                **preview,
+                                "archived": True,
+                                "download_available": "file_sha256" in item or complete,
+                            }
                         if isinstance(item.get("content"), str):
+                            complete = item.get("end", item["size"]) == item["size"]
+                            if download and not complete:
+                                return {"state": "not_archived", "live_path": name}
+                            if download:
+                                return await asyncio.to_thread(
+                                    inline_file, item["content"].encode(), binary_allowed
+                                )
                             end = min(item.get("end", item["size"]), LIMIT)
                             body = item["content"].encode()[:LIMIT].decode("utf-8", errors="ignore")
-                            return {**text_preview(body, 0, end, item["size"]), "archived": True}
+                            return {
+                                **text_preview(body, 0, end, item["size"]),
+                                "archived": True,
+                                "download_available": complete,
+                            }
                         previews[name] = (
                             {"state": state, "size": item["size"]}
                             if state in {"binary", "protected"}
@@ -213,11 +263,31 @@ async def archived_files(session, settings, run_id, job, path, offset, *, direct
     if path:
         if metadata.get(path, {}).get("metadata_only"):
             return {"state": "protected", "size": metadata[path]["size"]}
+        if path not in files and path in previews:
+            canonical = previews[path].get("live_path")
+            if canonical and canonical != path and canonical in metadata:
+                return await archived_files(
+                    session, settings, run_id, job, canonical, 0, download=download
+                )
+            for alias, names in detail_aliases.items():
+                if (
+                    names == {path}
+                    and alias in files
+                    and len(files[alias][0].encode()) == metadata[path]["size"]
+                ):
+                    files[path] = files[alias]
+                    break
         if path not in files:
             return previews.get(path, {"state": "missing_file"})
         raw = files[path][0].encode()
+        if download:
+            return await asyncio.to_thread(inline_file, raw, binary_allowed)
         content = raw[:LIMIT].decode("utf-8", errors="ignore")
-        return {**text_preview(content, 0, len(content.encode()), len(raw)), "archived": True}
+        return {
+            **text_preview(content, 0, len(content.encode()), len(raw)),
+            "archived": True,
+            "download_available": True,
+        }
     if not metadata:
         return None
     names = sorted(metadata)

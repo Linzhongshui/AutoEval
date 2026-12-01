@@ -1,0 +1,11 @@
+FROM autoeval/deepswe:offline-e968d1b-issue38-v1 AS offline
+FROM autoeval/r13-harbor:container-fix-offline-shared-uid
+
+# Keep the R13 runner, AISBench checkout and Harbor source used by this template.
+COPY --from=offline /opt/autoeval/miniswe-wheels /opt/autoeval/miniswe-wheels
+COPY e968d1b/offline_agent.py /opt/autoeval-harbor-f59cb89/src/harbor/agents/installed/autoeval_offline.py
+COPY e968d1b/patch_runner.py /opt/autoeval/patch_runner.py
+RUN set -eu; factory=/opt/autoeval-harbor-f59cb89/src/harbor/agents/factory.py; \
+    grep -Fq 'harbor.agents.installed.mini_swe_agent:MiniSweAgent' "$factory"; \
+    sed -i 's/harbor.agents.installed.mini_swe_agent:MiniSweAgent/harbor.agents.installed.autoeval_offline:OfflineMiniSweAgent/' "$factory"; \
+    /opt/venvs/harbor/bin/python /opt/autoeval/patch_runner.py /benchmark/ais_bench/benchmark/runners/harbor_runner.py

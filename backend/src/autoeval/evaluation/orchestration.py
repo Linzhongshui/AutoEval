@@ -44,6 +44,7 @@ from autoeval.planning.artifacts import artifact
 from autoeval.planning.models import PlanningArtifact
 from autoeval.planning.planning_transport import (
     HarborDaemonUnavailable,
+    RecordedContainerMissing,
     execution_template,
     isolated_transport,
     transport,
@@ -246,6 +247,8 @@ async def execute(sessions, settings, run_id, heartbeat=lambda: None, *, round_i
                     if cancelled
                     else await adapter.status(job)
                 )
+            except RecordedContainerMissing:
+                unavailable_reason = "recorded_container_missing"
             except (OSError, ValueError, RuntimeError):
                 if not isolated:
                     raise
@@ -257,7 +260,28 @@ async def execute(sessions, settings, run_id, heartbeat=lambda: None, *, round_i
                 )
                 child.state = "unresolved"
                 continue
-            if observation.state in {"unknown", "cleaned"}:
+            else:
+                unavailable_reason = (
+                    "remote_job_already_cleaned" if observation.state == "cleaned" else None
+                )
+            if unavailable_reason:
+                child.state = "cancelled" if cancelled else "failed"
+                child.finished_at = datetime.now(UTC)
+                child.summary = {
+                    **(child.summary or {}),
+                    "validity": "failed",
+                    "reason": unavailable_reason,
+                }
+                child.summary.pop("archive_pending", None)
+                await update_child(
+                    sessions,
+                    child,
+                    state=child.state,
+                    finished_at=child.finished_at,
+                    summary=child.summary,
+                )
+                continue
+            if observation.state == "unknown":
                 await update_child(
                     sessions,
                     child,

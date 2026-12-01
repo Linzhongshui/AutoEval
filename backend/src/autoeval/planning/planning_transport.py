@@ -600,6 +600,10 @@ class HarborDaemonUnavailable(RuntimeError):
         self.container_id = container_id
 
 
+class RecordedContainerMissing(ValueError):
+    """Docker confirmed the recorded execution container no longer exists."""
+
+
 class IsolatedPlanningContainer(PlanningRemoteContainer):
     """An execution container whose Docker identity is scoped to one subtask."""
 
@@ -641,12 +645,16 @@ else:
         raw = self.control.command(
             client, ["docker", "ps", "-aq", "--no-trunc", "--filter", "name=^/" + self.name + "$"]
         ).decode().splitlines()
+        expected = getattr(self, "expected_container_id", None)
         if not raw:
+            if expected and self.control.command(
+                client, ["docker", "ps", "-aq", "--no-trunc", "--filter", "id=" + expected]
+            ).strip():
+                raise ValueError("Recorded task container has a different name")
             return None
         if len(raw) != 1:
             raise ValueError("Ambiguous task container")
         row = json.loads(self.control.command(client, ["docker", "inspect", raw[0]]))[0]
-        expected = getattr(self, "expected_container_id", None)
         if (
             (expected is not None and row["Id"] != expected)
             or row["Name"] != "/" + self.name
@@ -805,6 +813,8 @@ finally:
 
     async def validate(self, spec):
         row = await asyncio.to_thread(self._inspect_owned)
+        if row is None and getattr(self, "expected_container_id", None):
+            raise RecordedContainerMissing("Previously recorded task container is missing")
         if not row or not row["State"]["Running"]:
             raise ValueError("Owned task container is unavailable")
         self.container_id = row["Id"]

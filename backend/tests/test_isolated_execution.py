@@ -5,7 +5,11 @@ import pytest
 from pydantic import ValidationError
 
 from autoeval.evaluation.evaluation_tasks import SubmitTask
-from autoeval.planning.planning_transport import IsolatedPlanningContainer, execution_template
+from autoeval.planning.planning_transport import (
+    IsolatedPlanningContainer,
+    RecordedContainerMissing,
+    execution_template,
+)
 
 
 @pytest.mark.parametrize(
@@ -74,6 +78,19 @@ def test_submission_rejects_local_resource_kind():
     with pytest.raises(ValidationError) as exc:
         SubmitTask.model_validate({"resource_kind": "docker_local"})
     assert any(error["loc"] == ("resource_kind",) for error in exc.value.errors())
+
+
+def test_missing_name_does_not_release_a_renamed_container():
+    from unittest.mock import Mock
+
+    adapter = object.__new__(IsolatedPlanningContainer)
+    adapter.name = "autoeval-task-" + str(uuid4())
+    adapter.expected_container_id = "a" * 64
+    adapter.control = SimpleNamespace(command=Mock(side_effect=[b"", b"a" * 64]))
+    with pytest.raises(ValueError, match="different name"):
+        adapter._find(None)
+    filters = [call.args[1][-1] for call in adapter.control.command.call_args_list]
+    assert filters == ["name=^/" + adapter.name + "$", "id=" + adapter.expected_container_id]
 
 
 def test_recover_created_container_and_remove_only_selected_child():
@@ -295,6 +312,8 @@ def execute(folder, spec):
         await left.cancel(left_job, "fixture-cancel")
         await wait_for(left, left_job, "cancelled")
         assert await left.remove()
+        with pytest.raises(RecordedContainerMissing):
+            await left.status(left_job)
 
         await wait_for(right, right_job, "succeeded")
         from autoeval.resources.docker_executor import DockerExecutor

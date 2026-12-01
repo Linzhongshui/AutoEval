@@ -36,17 +36,27 @@ class ProfileInput(BaseModel):
     compilation_id: uuid.UUID | None = None
 
 
-async def resolve_profile(session, dataset, manifest_id, compilation_id):
+def applicable_profile(dataset, compilation_id):
     scoped = aliased(EvaluationProfile)
-    has_scoped_profile = select(scoped.id).where(scoped.compilation_id == compilation_id).exists()
+    has_scoped_profile = (
+        select(scoped.id)
+        .where(scoped.compilation_id == compilation_id)
+        .correlate_except(scoped)
+        .exists()
+    )
+    return (EvaluationProfile.dataset_name == dataset) & (
+        (EvaluationProfile.compilation_id == compilation_id)
+        | (EvaluationProfile.compilation_id.is_(None) & ~has_scoped_profile)
+    )
+
+
+async def resolve_profile(session, dataset, manifest_id, compilation_id):
     return await session.scalar(
         select(EvaluationProfile)
         .where(
-            EvaluationProfile.dataset_name == dataset,
+            applicable_profile(dataset, compilation_id),
             (EvaluationProfile.full_manifest_id == manifest_id)
             | (EvaluationProfile.lite_manifest_id == manifest_id),
-            (EvaluationProfile.compilation_id == compilation_id)
-            | (EvaluationProfile.compilation_id.is_(None) & ~has_scoped_profile),
         )
         .order_by(EvaluationProfile.created_at.desc(), EvaluationProfile.id)
         .limit(1)

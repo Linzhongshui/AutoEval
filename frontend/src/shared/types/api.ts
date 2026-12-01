@@ -1134,6 +1134,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/autoeval/v1/evaluation-tasks/{run_id}/jobs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Attempts */
+        get: operations["attempts_api_autoeval_v1_evaluation_tasks__run_id__jobs_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/autoeval/v1/evaluation-tasks/{run_id}/executor-files/{job_id}": {
         parameters: {
             query?: never;
@@ -1143,6 +1160,57 @@ export interface paths {
         };
         /** Files */
         get: operations["files_api_autoeval_v1_evaluation_tasks__run_id__executor_files__job_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/autoeval/v1/evaluation-tasks/{run_id}/jobs/{job_id}/log": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Job Log */
+        get: operations["job_log_api_autoeval_v1_evaluation_tasks__run_id__jobs__job_id__log_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/autoeval/v1/evaluation-tasks/{run_id}/jobs/{job_id}/outputs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Job Outputs */
+        get: operations["job_outputs_api_autoeval_v1_evaluation_tasks__run_id__jobs__job_id__outputs_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/autoeval/v1/evaluation-tasks/{run_id}/jobs/{job_id}/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Job Preview */
+        get: operations["job_preview_api_autoeval_v1_evaluation_tasks__run_id__jobs__job_id__preview_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2776,6 +2844,13 @@ export interface components {
             /** Request Id */
             request_id: string;
         };
+        /** Envelope[Union[ExecutorDirectory, ExecutorFileStatus]] */
+        Envelope_Union_ExecutorDirectory__ExecutorFileStatus__: {
+            /** Data */
+            data: components["schemas"]["ExecutorDirectory"] | components["schemas"]["ExecutorFileStatus"];
+            /** Request Id */
+            request_id: string;
+        };
         /** Envelope[Union[ExecutorDirectory, ExecutorPreview, ExecutorFileStatus]] */
         Envelope_Union_ExecutorDirectory__ExecutorPreview__ExecutorFileStatus__: {
             /** Data */
@@ -2783,9 +2858,23 @@ export interface components {
             /** Request Id */
             request_id: string;
         };
+        /** Envelope[Union[JobLogPreview, ExecutorFileStatus]] */
+        Envelope_Union_JobLogPreview__ExecutorFileStatus__: {
+            /** Data */
+            data: components["schemas"]["JobLogPreview"] | components["schemas"]["ExecutorFileStatus"];
+            /** Request Id */
+            request_id: string;
+        };
         /** Envelope[Union[JobStatus, NoneType]] */
         Envelope_Union_JobStatus__NoneType__: {
             data: components["schemas"]["JobStatus"] | null;
+            /** Request Id */
+            request_id: string;
+        };
+        /** Envelope[Union[OutputPreview, ExecutorFileStatus]] */
+        Envelope_Union_OutputPreview__ExecutorFileStatus__: {
+            /** Data */
+            data: components["schemas"]["OutputPreview"] | components["schemas"]["ExecutorFileStatus"];
             /** Request Id */
             request_id: string;
         };
@@ -2816,6 +2905,13 @@ export interface components {
         Envelope_list_ExecutorAttempt__: {
             /** Data */
             data: components["schemas"]["ExecutorAttempt"][];
+            /** Request Id */
+            request_id: string;
+        };
+        /** Envelope[list[JobAttempt]] */
+        Envelope_list_JobAttempt__: {
+            /** Data */
+            data: components["schemas"]["JobAttempt"][];
             /** Request Id */
             request_id: string;
         };
@@ -3036,6 +3132,48 @@ export interface components {
                 [key: string]: unknown;
             } | null;
         };
+        /** JobAttempt */
+        JobAttempt: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Dataset */
+            dataset: string;
+            /** Round */
+            round: number;
+            /** State */
+            state?: string | null;
+        };
+        /** JobLogPreview */
+        JobLogPreview: {
+            /**
+             * State
+             * @constant
+             */
+            state: "text";
+            /** Content */
+            content: string;
+            /** Start */
+            start: number;
+            /** End */
+            end: number;
+            /** Size */
+            size: number;
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "tool.log" | "output.log" | "archive";
+            /** Sha256 */
+            sha256?: string | null;
+            /**
+             * Truncated
+             * @default false
+             */
+            truncated: boolean;
+        };
         /** JobStatus */
         JobStatus: {
             /** Id */
@@ -3177,6 +3315,27 @@ export interface components {
             request_id: string;
             /** Next Offset */
             next_offset: number | null;
+        };
+        /** OutputPreview */
+        OutputPreview: {
+            /**
+             * State
+             * @constant
+             */
+            state: "text";
+            /** Content */
+            content: string;
+            /** Start */
+            start: number;
+            /** End */
+            end: number;
+            /** Size */
+            size: number;
+            /**
+             * Archived
+             * @default false
+             */
+            archived: boolean;
         };
         /** PageEnvelope[ConfigListItem] */
         PageEnvelope_ConfigListItem_: {
@@ -6219,6 +6378,37 @@ export interface operations {
             };
         };
     };
+    attempts_api_autoeval_v1_evaluation_tasks__run_id__jobs_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Envelope_list_JobAttempt__"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     files_api_autoeval_v1_evaluation_tasks__run_id__executor_files__job_id__get: {
         parameters: {
             query?: {
@@ -6242,6 +6432,107 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Envelope_Union_ExecutorDirectory__ExecutorPreview__ExecutorFileStatus__"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    job_log_api_autoeval_v1_evaluation_tasks__run_id__jobs__job_id__log_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Envelope_Union_JobLogPreview__ExecutorFileStatus__"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    job_outputs_api_autoeval_v1_evaluation_tasks__run_id__jobs__job_id__outputs_get: {
+        parameters: {
+            query?: {
+                offset?: number;
+            };
+            header?: never;
+            path: {
+                run_id: string;
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Envelope_Union_ExecutorDirectory__ExecutorFileStatus__"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    job_preview_api_autoeval_v1_evaluation_tasks__run_id__jobs__job_id__preview_get: {
+        parameters: {
+            query: {
+                path: string;
+                archived?: boolean;
+            };
+            header?: never;
+            path: {
+                run_id: string;
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Envelope_Union_OutputPreview__ExecutorFileStatus__"];
                 };
             };
             /** @description Validation Error */

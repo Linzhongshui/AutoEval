@@ -379,6 +379,10 @@ async def test_business_apis_require_session_in_oauth_mode():
     ) as client:
         reports = await client.get("/api/autoeval/v1/reports")
         audit = await client.get("/api/autoeval/v1/audit-events")
+        jobs = f"/api/autoeval/v1/evaluation-tasks/{uuid_lib.uuid4()}/jobs"
+        job = f"{jobs}/{uuid_lib.uuid4()}"
+        for url in (jobs, f"{job}/log", f"{job}/outputs", f"{job}/preview?path=output/case.txt"):
+            assert (await client.get(url)).status_code == 401
         capabilities = await client.get("/api/autoeval/v1/system/capabilities")
     # 匿名读取报告 401；匿名查询审计 401；系统能力保持公开
     assert reports.status_code == 401

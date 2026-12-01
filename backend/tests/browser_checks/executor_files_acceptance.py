@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 
 import asyncpg
 import httpx
-from playwright.async_api import async_playwright
+from playwright.async_api import async_playwright, expect
 from pydantic import SecretStr
 from sqlalchemy.engine import make_url
 
@@ -27,7 +27,7 @@ from autoeval.resources.models import (
 
 
 async def verify_task_page(
-    tmp_path, binding, original_id, image_id, jobs, secret, recreate, connection
+    tmp_path, binding, original_id, image_id, jobs, secret, recreate, connection, *, advance=None
 ):
     source = make_url(get_settings().database_url.get_secret_value())
     dbname = "ae_files_test_" + uuid.uuid4().hex
@@ -95,7 +95,7 @@ async def verify_task_page(
                     trigger_scope="local-operator:orchestration",
                     idempotency_key="fixture",
                     request_hash="a" * 64,
-                    state="completed",
+                    state="running" if advance else "completed",
                     run_mode="exploration",
                     created_by="test",
                 )
@@ -136,7 +136,7 @@ async def verify_task_page(
                         snapshot_sha256="a" * 64,
                         scope_sha256="b" * 64,
                         selection={"samples": []},
-                        state="completed",
+                        state="running" if advance and job == jobs[-1] else "completed",
                     )
                     session.add(follow)
                     await session.flush()
@@ -146,7 +146,7 @@ async def verify_task_page(
                             round_id=follow.id,
                             position=0,
                             task_id="dataset",
-                            state="failed",
+                            state="running" if advance and job == jobs[-1] else "failed",
                             payload=task,
                         )
                     )
@@ -171,6 +171,22 @@ async def verify_task_page(
 
                 await page.route("**/api/autoeval/v1/**", api)
                 await page.goto(os.environ["AE_BROWSER_URL"].rstrip("/") + "/#run/" + rid)
+                package = json.loads((Path(__file__).resolve().parents[3] / "frontend/package.json").read_text())
+                await page.get_by_text("v" + package["version"], exact=True).wait_for()
+                if advance:
+                    await page.get_by_role("button", name="执行日志", exact=True).click()
+                    log = page.get_by_test_id("monitor-log")
+                    await expect(log).to_contain_text("first line", timeout=15000)
+                    for step in (1, 2):
+                        advance(step)
+                        await expect(log).to_contain_text(f"live fixture step {step}", timeout=15000)
+                    await page.get_by_role("button", name="测评产物", exact=True).click()
+                    await page.get_by_role("button", name="output/live.txt").click()
+                    await expect(page.get_by_label("文件内容")).to_have_text("observed step 2", timeout=15000)
+                    advance(3)
+                    await expect(page.get_by_label("文件内容")).to_have_text("observed step 3", timeout=15000)
+                    await browser.close()
+                    return
                 await page.get_by_role("button", name="测评产物", exact=True).click()
                 panel = page.get_by_role("region", name="测评产物")
                 selector = panel.get_by_role("combobox")
@@ -184,7 +200,7 @@ async def verify_task_page(
                 await page.screenshot(path=artifacts / "executor-outputs.png")
                 await panel.get_by_role("button", name="下一页").click()
                 await panel.get_by_text(
-                    "output/outputs/trial/config.json · 仅元信息", exact=True
+                    "outputs/trial/config.json · 仅元信息", exact=True
                 ).wait_for()
                 await panel.get_by_role(
                     "button", name="output/outputs/trial/114.json", exact=True
@@ -203,7 +219,7 @@ async def verify_task_page(
                 assert original == "fixed prediction"
                 recreate()
                 async with page.expect_response(
-                    lambda reply: "/executor-files/" in reply.url and "case.txt" in reply.url
+                    lambda reply: "/preview?" in reply.url and "case.txt" in reply.url
                 ):
                     await panel.get_by_role("button", name="刷新文件").click()
                 await panel.get_by_text("fixed prediction", exact=True).wait_for()
@@ -225,6 +241,12 @@ async def verify_task_page(
                 app.state.settings = settings.model_copy(update={"environment": "production"})
                 assert (await client.get(base)).status_code == 403
                 assert (await client.get(base + "/" + jobs[0])).status_code == 403
+                public = f"/api/autoeval/v1/evaluation-tasks/{rid}/jobs"
+                assert (await client.get(public)).status_code == 200
+                out = await client.get(public + "/" + jobs[0] + "/outputs")
+                assert out.status_code == 200
+                forbidden = await client.get(public + "/" + jobs[0] + "/preview", params={"path": "spec.json"})
+                assert forbidden.status_code == 403
                 await browser.close()
     finally:
         await admin.execute(f'DROP DATABASE "{dbname}" WITH (FORCE)')

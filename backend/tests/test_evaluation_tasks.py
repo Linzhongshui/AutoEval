@@ -442,6 +442,17 @@ async def test_unified_tasks_isolated_postgres(monkeypatch):
                 assert {job["id"] for job in jobs} == {row["id"] for row in detail["datasets"]}
                 other_files = f"/api/autoeval/v1/evaluation-tasks/{second_run}/executor-files"
                 assert (await c.get(f"{other_files}/{jobs[0]['id']}")).status_code == 404
+                public = f"/api/autoeval/v1/evaluation-tasks/{rid}/jobs"
+                job_id = jobs[0]["id"]
+                assert {j["id"] for j in (await c.get(public)).json()["data"]} == {j["id"] for j in jobs}
+                for endpoint in ("log", "outputs", "preview?path=output/result.json"):
+                    foreign = f"/api/autoeval/v1/evaluation-tasks/{second_run}/jobs/{job_id}/{endpoint}"
+                    assert (await c.get(foreign)).status_code == 404
+                    reply = await c.get(f"{public}/{job_id}/{endpoint}")
+                    assert reply.json()["data"]["state"] == "pending"
+                    assert reply.headers["Cache-Control"] == "no-store"
+                for path in ("tool.log", "output/../result", "outputs/private.key", "output"):
+                    assert (await c.get(f"{public}/{job_id}/preview", params={"path": path})).status_code == 403
                 assert detail["snapshot"]["dataset_concurrency"] == 2
                 first = (await c.get("/api/autoeval/v1/evaluation-tasks?limit=1")).json()
                 assert first["statistics"]["total"] == 2 and first["next_offset"] == 1

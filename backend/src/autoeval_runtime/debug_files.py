@@ -63,6 +63,13 @@ def permitted(name):
     )
 
 
+ANSI = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])")
+
+
+def clean_log(content):
+    return ANSI.sub("", content)
+
+
 def text_preview(content, start, end, size):
     if "PRIVATE KEY-----" in content:
         return {"state": "protected"}
@@ -130,6 +137,7 @@ def output_files(job, offset, fingerprint):
                 safe = masked_slice(raw, 0, len(raw), fingerprint)
                 display = safe.decode("utf-8", errors="backslashreplace")
                 display = "".join(c if c.isprintable() else ascii(c)[1:-1] for c in display)
+                display = AUTH.sub(r"\1[REDACTED]", display)
                 entries.append(
                     {
                         "name": display,
@@ -156,6 +164,13 @@ def browse(root, request):
         return {"state": "wrong_storage"}
     if actual != request["store"]:
         return {"state": "wrong_storage"}
+    return browse_job(root, request)
+
+
+def browse_job(root, request):
+    # The caller has verified either the storage marker or the isolated container identity.
+    if Path(root).resolve() != Path(root):
+        return {"state": "wrong_storage"}
     parts = request["path"].split("/") if request["path"] else []
     if (parts and parts[0] not in PUBLIC) or any(not permitted(p) for p in parts):
         return {"state": "forbidden"}
@@ -180,14 +195,24 @@ def browse(root, request):
             if not 1 <= fingerprint["length"] <= 4 * 65536:
                 return {"state": "protected"}
         except FileNotFoundError:
-            return {"state": "pending"}
+            return {"state": "pending" if "store" in request else "unverified"}
         if request.get("view") == "outputs":
             return output_files(job, request.get("offset", 0), fingerprint)
-        fd = job
-        for i, name in enumerate(parts):
-            fd = opened(name, fd, directory=i < len(parts) - 1)
+        if request.get("view") == "log":
+            try:
+                fd = opened("tool.log", job)
+                parts = ["tool.log"]
+            except FileNotFoundError:
+                fd = opened("output.log", job)
+                parts = ["output.log"]
+        else:
+            fd = job
+            for i, name in enumerate(parts):
+                fd = opened(name, fd, directory=i < len(parts) - 1)
         info = os.fstat(fd)
         if stat.S_ISDIR(info.st_mode):
+            if request.get("view") in {"preview", "log"}:
+                return {"state": "forbidden"}
             entries = []
             with os.scandir(fd) as items:
                 for item in items:
@@ -233,9 +258,13 @@ def browse(root, request):
         # For logs, start at a complete line when one fits in the preview.
         if start:
             newline = raw.find(b"\n", start - read_from, end - read_from)
-            if newline != -1:
+            if newline != -1 and newline + 1 < end - read_from:
                 start = read_from + newline + 1
         visible = masked_slice(raw, start - read_from, end - read_from, fingerprint)
+        if tail:
+            # Strip terminal escapes before classifying binary data. Keep byte offsets
+            # relative to the original file.
+            visible = clean_log(visible.decode("latin1")).encode("latin1")
         if any(byte < 32 and byte not in b"\t\r\n" for byte in visible):
             return {"state": "binary", "size": info.st_size}
         # An arbitrarily named native output can be plain text. Decode only the
@@ -248,11 +277,14 @@ def browse(root, request):
                 start += 1
         try:
             decoder = codecs.getincrementaldecoder("utf-8")()
-            content = decoder.decode(visible, final=end == info.st_size)
+            content = decoder.decode(visible, final=not tail and end == info.st_size)
             end -= len(decoder.getstate()[0])
         except UnicodeError:
             return {"state": "binary", "size": info.st_size}
-        return text_preview(content, start, end, info.st_size)
+        result = text_preview(content, start, end, info.st_size)
+        if request.get("view") == "log":
+            result["source"] = parts[-1]
+        return result
 
 
 if __name__ == "__main__":
@@ -260,6 +292,8 @@ if __name__ == "__main__":
     try:
         if request.get("initialize") or request.get("verify"):
             result = {"store": storage_id(ROOT, bool(request.get("initialize")))}
+        elif len(sys.argv) == 2:
+            result = browse_job(sys.argv[1], request)
         else:
             result = browse(ROOT, request)
     except FileNotFoundError:

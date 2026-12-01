@@ -53,10 +53,13 @@ def inspect_mount(adapter, container, *, writable=True):
     )
 
 
-def read_store(adapter, payload):
+def read_store(adapter, payload, *, owned_root=None):
+    args = ["exec", "-i", adapter.container_id, "python3", "-I", "-c", READER]
+    if owned_root is not None:
+        args.append(owned_root)
     return json.loads(
         adapter.command(
-            ["exec", "-i", adapter.container_id, "python3", "-I", "-c", READER],
+            args,
             json.dumps(payload).encode(),
         )
     )

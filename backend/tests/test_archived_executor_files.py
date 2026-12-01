@@ -131,3 +131,61 @@ def test_collect_harbor_details(tmp_path):
         "nested/details/trial/link",
     }
     assert [r["content"] for r in rows.values() if "content" in r] == ["[REDACTED]"]
+
+
+async def test_archived_log_verifies_job_checksum_and_strips_terminal_codes(monkeypatch):
+    import hashlib
+
+    from autoeval.evaluation.archived_executor_files import archived_job_log
+
+    session = AsyncMock()
+    job = DatasetExecution(id=uuid4())
+    run = uuid4()
+    content = "start" * 16000 + chr(27) + "[31m结束" + chr(27) + "[0m"
+    file = {
+        "path": "job.log",
+        "content": content,
+        "sha256": hashlib.sha256(content.encode()).hexdigest(),
+    }
+    bundle = {"run_id": str(run), "child_id": str(job.id), "files": [file]}
+    monkeypatch.setattr(
+        "autoeval.evaluation.archived_executor_files.read_manifest", lambda *_: bundle
+    )
+    result = await archived_job_log(session, None, run, job)
+    assert result["source"] == "archive" and result["start"] > 0
+    assert result["content"].endswith("结束") and chr(27) not in result["content"]
+    bundle["child_id"] = str(uuid4())
+    assert (await archived_job_log(session, None, run, job))["state"] == "unavailable"
+
+
+async def test_performance_preview_reads_only_selected_verified_job(monkeypatch):
+    import hashlib
+    import io
+    from unittest.mock import MagicMock
+
+    from botocore.response import StreamingBody
+
+    run = uuid4()
+    job = DatasetExecution(id=uuid4(), task_id="perf", payload={}, finished_at=datetime.now(UTC))
+    raw = b"speed,token\n1,secret=fixture\n"
+    sha = hashlib.sha256(raw).hexdigest()
+    ref = {
+        "object_key": f"performance/{run}/{job.id}/{sha}",
+        "sha256": sha,
+        "path": "performances/synthetic.csv",
+        "size": len(raw),
+    }
+    job.summary = {"performance": {"files": [ref]}}
+    session = AsyncMock()
+    session.scalar.return_value = None
+    session.scalars.return_value = []
+    client = MagicMock()
+    client.get_object.side_effect = lambda **_: {"Body": StreamingBody(io.BytesIO(raw), len(raw))}
+    monkeypatch.setattr("autoeval.evaluation.archived_executor_files.storage", lambda *_: client)
+    settings = SimpleNamespace(s3_bucket="fixture")
+    listing = await archived_files(session, settings, run, job, "", 0)
+    path = listing["entries"][0]["name"]
+    preview = await archived_files(session, settings, run, job, path, 0)
+    assert "fixture" not in preview["content"] and "[REDACTED]" in preview["content"]
+    ref["size"] += 1
+    assert (await archived_files(session, settings, run, job, path, 0))["state"] == "unavailable"

@@ -21,33 +21,7 @@ const states: Record<string, string> = {
   unresolved: "待核对", submitting: "提交中", aggregating: "汇总与清理",
 };
 
-function ShardLog({ runId, number, shardId }: { runId: string; number: number; shardId: string }) {
-  const [content, setContent] = useState<string>();
-  const [error, setError] = useState(false);
-  const [busy, setBusy] = useState(false);
-
-  async function read() {
-    setError(false);
-    setBusy(true);
-    try {
-      const query = new URLSearchParams({ round_number: String(number), shard_id: shardId });
-      const log = await apiGet<{ content: string }>(`/runs/${encodeURIComponent(runId)}/monitor/log?${query}`);
-      setContent(log.content);
-    } catch {
-      setError(true);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return <>
-    <button type="button" disabled={busy} onClick={() => void read()}>查看分片日志</button>
-    {error && <p role="alert">分片日志尚未归档或无法校验。</p>}
-    {content !== undefined && <pre className="snapshot">{content || "日志为空"}</pre>}
-  </>;
-}
-
-export function ExecutionRounds({ runId, state }: { runId: string; state: string }) {
+export function ExecutionRounds({ runId, state, selectJob }: { runId: string; state: string; selectJob: (id: string) => void }) {
   const [rounds, setRounds] = useState<Round[] | null>(null);
   const [error, setError] = useState(false);
   useEffect(() => {
@@ -77,8 +51,7 @@ export function ExecutionRounds({ runId, state }: { runId: string; state: string
       {!!round.shards?.length && <ul>{round.shards.map(shard => <li key={shard.id}>
         {shard.dataset} · {states[shard.state] ?? shard.state}
         {shard.summary?.cleanup_pending && " · 等待远端确认资源清理"}
-        {["succeeded", "failed", "cancelled"].includes(shard.state)
-          && <ShardLog runId={runId} number={round.number} shardId={shard.id} />}
+        <button type="button" onClick={() => selectJob(shard.id)}>查看分片日志</button>
       </li>)}</ul>}
       {round.report_id && <a className="link round-report-link" href={`#report/${round.report_id}`}>查看本轮报告</a>}
     </li>)}</ol>

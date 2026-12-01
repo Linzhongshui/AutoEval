@@ -1,5 +1,6 @@
 """Standalone POSIX reader for a single executor mount. Inputs arrive on stdin."""
 
+import base64
 import codecs
 import errno
 import hashlib
@@ -154,7 +155,7 @@ def redact_fields(content):
     )
 
 
-def masked_slice(raw, start, end, fingerprint):
+def masked_slice(raw, start, end, fingerprint, *, continuation=False):
     """Mask literal credentials even across a preview boundary or after key rotation."""
     length = fingerprint["length"]
     visible = []
@@ -166,13 +167,15 @@ def masked_slice(raw, start, end, fingerprint):
         if hashlib.sha256(raw[pos : pos + prefix]).hexdigest() != fingerprint["prefix"]:
             continue
         if hashlib.sha256(raw[pos : pos + length]).hexdigest() == fingerprint["digest"]:
-            visible.extend([raw[cursor : max(pos, cursor)], b"[REDACTED]"])
+            visible.append(raw[cursor : max(pos, cursor)])
+            if pos >= start or not continuation:
+                visible.append(b"[REDACTED]")
             cursor = min(end, pos + length)
     visible.append(raw[cursor:end])
     return b"".join(visible)
 
 
-def output_files(job, offset, fingerprint):
+def output_files(job, offset, fingerprint, output_mount=None):
     """List leaf entries under the tool work directories without following links."""
     entries = []
     seen = 0
@@ -183,7 +186,8 @@ def output_files(job, offset, fingerprint):
 
     def walk_output(root):
         try:
-            fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=job)
+            path = output_mount if root == "output" and output_mount else root
+            fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=job)
         except (FileNotFoundError, NotADirectoryError):
             return
         try:
@@ -272,8 +276,12 @@ def browse_job(root, request):
                 return {"state": "protected"}
         except FileNotFoundError:
             return {"state": "pending" if "store" in request else "unverified"}
+        output_mount = request.get("output_mount")
+        if output_mount and ("store" in request or Path(output_mount).name != key
+                             or Path(output_mount).parent.parent != Path("/data/autoeval/outputs")):
+            return {"state": "unverified"}
         if request.get("view") == "outputs":
-            return output_files(job, request.get("offset", 0), fingerprint)
+            return output_files(job, request.get("offset", 0), fingerprint, output_mount)
         if request.get("view") == "log":
             try:
                 fd = opened("tool.log", job)
@@ -284,10 +292,11 @@ def browse_job(root, request):
         else:
             fd = job
             for i, name in enumerate(parts):
-                fd = opened(name, fd, directory=i < len(parts) - 1)
+                path = output_mount if i == 0 and name == "output" and output_mount else name
+                fd = opened(path, fd, directory=i < len(parts) - 1)
         info = os.fstat(fd)
         if stat.S_ISDIR(info.st_mode):
-            if request.get("view") in {"preview", "log"}:
+            if request.get("view") in {"preview", "log", "download-part"}:
                 return {"state": "forbidden"}
             entries = []
             with os.scandir(fd) as items:
@@ -321,6 +330,25 @@ def browse_job(root, request):
             }
         if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
             return {"state": "forbidden"}
+        if request.get("view") == "download-part":
+            def version(st):
+                return [st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns]
+
+            identity = version(info)
+            start = request.get("offset", 0)
+            if not 0 <= start <= info.st_size or request.get("version", identity) != identity:
+                return {"state": "changed"}
+            end = min(start + 256 * 1024, info.st_size)
+            overlap = fingerprint["length"] - 1
+            begin = max(0, start - overlap)
+            raw = os.pread(fd, min(info.st_size, end + overlap) - begin, begin)
+            if len(raw) < end - begin or version(os.fstat(fd)) != identity:
+                return {"state": "changed"}
+            visible = masked_slice(raw, start - begin, end - begin, fingerprint, continuation=True)
+            return {
+                "state": "part", "size": info.st_size, "version": identity, "end": end,
+                "data": base64.b64encode(visible).decode("ascii"),
+            }
         tail = parts[-1].lower().endswith(".log")
         start = max(0, info.st_size - LIMIT) if tail else 0
         end = min(start + LIMIT, info.st_size)

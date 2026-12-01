@@ -8,9 +8,10 @@ from sqlalchemy import select
 
 from autoeval.catalog.datasets import canonical_manifest, read_manifest, write_manifest
 from autoeval.catalog.standard_inputs import digest
+from autoeval.evaluation.output_downloads import collect_file, save_file
 from autoeval.evaluation.task_monitor import MonitorBinding, save_observation
 from autoeval.reporting.models import UnifiedArtifact
-from autoeval_runtime.debug_files import OUTPUT_ROOTS, permitted
+from autoeval_runtime.debug_files import LIMIT, OUTPUT_ROOTS, binary_preview, permitted
 from autoeval_runtime.native_predictions import selected
 
 
@@ -173,7 +174,8 @@ async def archive_output_previews(settings, adapter, run_id, child_id, entries, 
                 if secret:
                     entry["content"] = entry["content"].replace(secret, "[REDACTED]")
         saved.append(entry)
-        if entry.get("state") != "separate" and not (binary and entry.get("state") == "binary"):
+        full = entry["size"] > LIMIT and entry.get("state") != "protected"
+        if not full and entry.get("state") != "separate" and not (binary and entry.get("state") == "binary"):
             continue
         parts = entry["path"].split("/")
         if len(parts) < 2 or parts[0] not in OUTPUT_ROOTS or not all(permitted(p) for p in parts):
@@ -183,12 +185,38 @@ async def archive_output_previews(settings, adapter, run_id, child_id, entries, 
             "job": str(child_id), "path": entry["path"], "view": "preview", "binary_preview": binary
         }
         binding = getattr(adapter, "debug_storage", None)
-        if binding:
-            preview = await asyncio.to_thread(browse_store, adapter, binding, query)
+        if not binding and root is None:
+            root = await adapter.job_root(str(child_id))
+
+        async def read(extra, query=query, binding=binding, root=root):
+            payload = {**query, **extra}
+            if binding:
+                return await asyncio.to_thread(browse_store, adapter, binding, payload)
+            return await asyncio.to_thread(read_store, adapter, payload, owned_root=root)
+
+        if full:
+            file = await collect_file(read, binary, secrets)
+            entry.pop("content", None)
+            entry.pop("end", None)
+            if file["state"] in {"binary", "protected", "forbidden"}:
+                entry["state"] = "protected" if file["state"] == "forbidden" else file["state"]
+                continue
+            if file["state"] != "file":
+                raise ValueError("Complete output snapshot is unavailable")
+            with file["stream"] as stream:
+                head = stream.read(LIMIT)
+                if file["binary"]:
+                    preview = binary_preview(head, 0, len(head), file["size"], binary)
+                else:
+                    text = head.decode("utf8", errors="ignore")
+                    preview = {
+                        "state": "text", "content": text, "start": 0,
+                        "end": len(text.encode()), "size": file["size"],
+                    }
+                stream.seek(0)
+                entry.update(await asyncio.to_thread(save_file, settings, run_id, child_id, file))
         else:
-            if root is None:
-                root = await adapter.job_root(str(child_id))
-            preview = await asyncio.to_thread(read_store, adapter, query, owned_root=root)
+            preview = await read({})
         if preview["state"] in {"unavailable", "unverified", "wrong_storage"}:
             raise ValueError("Output preview source could not be verified")
         if preview["state"] != "text":

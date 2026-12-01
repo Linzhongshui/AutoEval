@@ -60,9 +60,11 @@ export type RunSnapshot = {
   online_badcase?: boolean;
 };
 
+export type JobEnvironment = components["schemas"]["JobEnvironmentView"];
+
 export type DatasetResult = {
   selected_cases?: number | null;
-  execution_environment?: { resource_id: string; host?: string | null; tool: string; revision: string; container_id: string | null; state: string } | null;
+  execution_environment?: { resource_id: string; host?: string | null; tool: string; revision: string; container_id: string | null; state: string; host_output_path?: string | null } | null;
   id: string;
   dataset: string;
   state: string;
@@ -73,6 +75,7 @@ export type DatasetResult = {
 export type RunDetail = Pick<Run, "id" | "state" | "created_at"> & {
   follow_up_enabled?: boolean;
   current_round?: number;
+  job_environments?: JobEnvironment[];
   datasets?: DatasetResult[];
   dataset_report?: { datasets?: DatasetResult[] } | null;
   updated_at?: string;

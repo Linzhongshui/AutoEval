@@ -42,8 +42,10 @@ from autoeval.infrastructure.models import EvaluationRun, RunEvent, RunSnapshot
 from autoeval.infrastructure.secrets import FileSecretStore
 from autoeval.planning.artifacts import artifact
 from autoeval.planning.models import PlanningArtifact
+from autoeval.planning.output_mount import job_output_path
 from autoeval.planning.planning_transport import (
     HarborDaemonUnavailable,
+    NodeEnvironmentUnavailable,
     RecordedContainerMissing,
     execution_template,
     isolated_transport,
@@ -161,6 +163,8 @@ async def execute(sessions, settings, run_id, heartbeat=lambda: None, *, round_i
                     item["execution_template"],
                     container_id=environment.container_id if environment else None,
                 )
+                if environment:
+                    adapters[child.id].host_output_path = environment.host_output_path
                 continue
             if not item.get("assigned_resource_id") and adapter is None:
                 adapter = await transport(session, settings, inputs)
@@ -488,11 +492,19 @@ async def execute(sessions, settings, run_id, heartbeat=lambda: None, *, round_i
                         )
                         continue
                     try:
+                        adapter.host_output_path = job_output_path(run_id, child.id)
                         container_id = await adapter.ensure()
+                    except NodeEnvironmentUnavailable as exc:
+                        await update_child(
+                            sessions, child, state="failed", finished_at=datetime.now(UTC),
+                            summary={"reason": str(exc), "dispatch_reconciled": True},
+                        )
+                        continue
                     except HarborDaemonUnavailable as exc:
                         async with sessions() as session, session.begin():
                             environment = await session.get(env_model, child.id)
                             environment.container_id = exc.container_id
+                            environment.host_output_path = adapter.host_output_path
                         await update_child(
                             sessions,
                             child,
@@ -506,6 +518,7 @@ async def execute(sessions, settings, run_id, heartbeat=lambda: None, *, round_i
                         current_run = await session.get(EvaluationRun, run_id, with_for_update=True)
                         environment = await session.get(env_model, child.id)
                         environment.container_id = container_id
+                        environment.host_output_path = adapter.host_output_path
                         cancelled = current_run.cancel_requested_at is not None
                         if cancelled:
                             stored = await session.get(type(child), child.id, with_for_update=True)

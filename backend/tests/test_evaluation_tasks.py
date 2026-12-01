@@ -431,6 +431,7 @@ async def test_unified_tasks_isolated_postgres(monkeypatch):
                 for child in detail["datasets"] + second_detail["datasets"]:
                     env = child["execution_environment"]
                     assert env["state"] == "waiting_capacity" and env["container_id"] is None
+                    assert env["host_output_path"] is None
                     assert env["host"] == "fixture.invalid" and child["selected_cases"] == 1
                 legacy_body = {
                     "config_version_id": str(uuid.uuid4()), "target_id": target_id,
@@ -926,6 +927,12 @@ async def test_unified_tasks_isolated_postgres(monkeypatch):
                             select(CapacityLease).where(CapacityLease.owner_id == owner)
                         )
                         assert environment.state == "cleaned" and lease.released
+                        assert environment.host_output_path == f"/data/autoeval/outputs/{mixed_id}/{owner}"
+                endpoint = f"/api/autoeval/v1/evaluation-tasks/{mixed_id}"
+                saved = (await c.get(endpoint)).json()["data"]["job_environments"]
+                rounds = (await c.get(endpoint + "/rounds")).json()["data"]["rounds"]
+                assert saved == rounds[0]["job_environments"]
+                assert {entry["job_id"] for entry in saved} == {str(owner) for owner in owners.values()}
 
                 # The second dataset would fit while the first waits. Serial order still wins.
                 serial = submission(("DeepSWE", "AutomationBench"))

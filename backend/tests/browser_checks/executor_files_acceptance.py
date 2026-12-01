@@ -165,7 +165,7 @@ async def verify_task_page(
                     response = await client.get(url.path, params=url.query)
                     await route.fulfill(
                         status=response.status_code,
-                        content_type="application/json",
+                        headers={k: v for k, v in response.headers.items() if k in {"content-type", "content-disposition"}},
                         body=response.content,
                     )
 
@@ -193,6 +193,20 @@ async def verify_task_page(
                 await panel.get_by_role("button", name="output/case.txt", exact=True).wait_for()
                 assert await selector.input_value() == jobs[-1]
                 await selector.select_option(jobs[0])
+                await panel.get_by_role("button", name="output/large.txt", exact=True).click()
+                link = panel.get_by_role("link", name="下载完整文件")
+                address = await link.get_attribute("href")
+                reply = await client.get(address)
+                assert reply.status_code == 200, reply.status_code
+                assert reply.headers["content-disposition"].endswith("large.txt")
+                assert reply.content == b"x" * (256 * 1024 - 2) + b"[REDACTED] end-of-file"
+                async with page.expect_download() as saving:
+                    await link.click()
+                download = await saving.value
+                assert download.suggested_filename == "large.txt"
+                saved = await download.path()
+                assert saved.read_bytes() == b"x" * (256 * 1024 - 2) + b"[REDACTED] end-of-file"
+                await panel.get_by_role("button", name="关闭预览").click()
                 artifacts = Path(__file__).resolve().parents[3] / ".screenshots" / "browser-checks"
                 artifacts.mkdir(exist_ok=True, parents=True)
                 await panel.get_by_role("button", name="output/case.txt", exact=True).wait_for()
@@ -249,6 +263,11 @@ async def verify_task_page(
                 assert out.status_code == 200
                 forbidden = await client.get(public + "/" + jobs[0] + "/preview", params={"path": "spec.json"})
                 assert forbidden.status_code == 403
+                url = public + "/" + jobs[0] + "/download"
+                for path in ("spec.json", "output/../spec.json", "output/external"):
+                    assert (await client.get(url, params={"path": path})).status_code == 403
+                assert (await client.get(url, params={"path": "spec.json", "directory": "true"})).status_code == 403
+                assert (await client.get(public + "/" + str(uuid.uuid4()) + "/download", params={"path": "output/case.txt"})).status_code == 404
                 await browser.close()
     finally:
         await admin.execute(f'DROP DATABASE "{dbname}" WITH (FORCE)')

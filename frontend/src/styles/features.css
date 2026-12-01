@@ -1709,6 +1709,8 @@
 }
 .monitor-properties { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); column-gap: 28px; margin: 0; }
 .monitor-properties > div { grid-template-columns: 88px minmax(0, 1fr); gap: 12px; align-items: baseline; padding: 10px 0; }
+.monitor-properties > .monitor-output-path { grid-column: 1 / -1; grid-template-columns: minmax(7em, max-content) minmax(0, 1fr); }
+.monitor-output-path code { overflow-wrap: anywhere; user-select: all; }
 .monitor-properties dt { color: var(--muted); }
 .executor-files-toolbar { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .executor-files .executor-files-toolbar label { display: flex; flex-direction: row; align-items: center; gap: 8px; margin: 0; min-width: 0; white-space: nowrap; }

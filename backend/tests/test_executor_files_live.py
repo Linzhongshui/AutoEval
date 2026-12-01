@@ -42,6 +42,7 @@ nested.mkdir(parents=True)
 for index in range(115):
     (nested / f"{index:03}.json").write_text("{}")
 (output / "case.txt").write_text("fixed prediction")
+(output / "large.txt").write_bytes(b"x" * (256 * 1024 - 2) + params["api_key"].encode() + b" end-of-file")
 (output / "trace.json").write_text(json.dumps({"trace": params["api_key"]}))
 (output / "binary.bin").write_bytes(bytes(range(256)))
 (output / "external").symlink_to("/etc/passwd")
@@ -347,7 +348,8 @@ async def test_isolated_live_outputs_over_ssh(monkeypatch):
                 payload={"assigned_resource_id": str(resource), "execution_template": template},
             )
             env = SimpleNamespace(
-                resource_id=resource, state="ready", container_id=container, template=template
+                resource_id=resource, state="ready", container_id=container, template=template,
+                host_output_path=None,
             )
             session = AsyncMock()
             session.get.return_value = env
@@ -392,5 +394,43 @@ with (p / "tool.log").open("ab") as stream:
             adapter.expected_container_id = "0" * 64
             with pytest.raises(ValueError, match="ownership mismatch"):
                 await read("log")
+            if os.getenv("AE_INFRA_TEST"):
+                from autoeval.catalog.datasets import storage
+                from autoeval.evaluation.output_downloads import stored_file
+                from autoeval.infrastructure.config import get_settings
+                from autoeval.planning.planning_observations import archive_output_previews
+
+                adapter.expected_container_id = container
+                await adapter.validate({"kind": "framework_smoke"})
+                path = "output/large.txt"
+                source = root + "/" + path
+                docker("exec", container, "python", "-c",
+                       "import pathlib,sys; pathlib.Path(sys.argv[1]).write_bytes("
+                       "b'x' * (262144-2) + b'sample-fixture end')", source)
+                download = await executor_files.read_isolated(session, settings=None, job=job, query={
+                    "job": str(owner), "path": path, "view": "download", "binary_preview": False,
+                })
+                with download["stream"] as stream:
+                    assert stream.read() == b"x" * (262144 - 2) + b"[REDACTED] end"
+                run = uuid.uuid4()
+                settings = get_settings()
+                sha = hashlib.sha256(b"x" * (262144 - 2) + b"[REDACTED] end").hexdigest()
+                prefix = f"job-outputs/{run}/{owner}/"
+                client = storage(settings)
+                try:
+                    [entry] = await archive_output_previews(settings, adapter, run, owner,
+                        [{"path": path, "size": 262144 - 2 + len(b"sample-fixture end")}], ())
+                    docker("exec", container, "python", "-c",
+                           "import pathlib,sys; pathlib.Path(sys.argv[1]).unlink()", source)
+                    saved = stored_file(settings, run, owner, entry)
+                    with saved["stream"] as stream:
+                        assert hashlib.file_digest(stream, "sha256").hexdigest() == sha
+                finally:
+                    for page in client.get_paginator("list_objects_v2").paginate(
+                        Bucket=settings.s3_bucket, Prefix=prefix
+                    ):
+                        for obj in page.get("Contents", []):
+                            client.delete_object(Bucket=settings.s3_bucket, Key=obj["Key"])
+                    client.close()
     finally:
         docker("rm", "-f", name)

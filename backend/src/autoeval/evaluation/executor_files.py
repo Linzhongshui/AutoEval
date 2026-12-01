@@ -17,6 +17,7 @@ from autoeval.evaluation.models import (
     ExecutionShard,
     ExecutionShardEnvironment,
 )
+from autoeval.evaluation.output_downloads import attachment, collect_file
 from autoeval.evaluation.resource_allocation import resource_for_task
 from autoeval.infrastructure.models import EvaluationRun, RunSnapshot
 from autoeval.infrastructure.responses import Envelope, envelope
@@ -58,6 +59,7 @@ class ExecutorPreview(BaseModel):
     start: int
     end: int
     size: int
+    download_available: bool | None = None
 
 
 class OutputPreview(ExecutorPreview):
@@ -216,6 +218,47 @@ async def job_preview(
     )
 
 
+@router.get(
+    "/{run_id}/jobs/{job_id}/download",
+    response_class=Response,
+    responses={
+        200: {
+            "content": {
+                "application/octet-stream": {"schema": {"type": "string", "format": "binary"}}
+            }
+        }
+    },
+    dependencies=[Depends(require_task)],
+)
+async def job_download(
+    run_id: uuid.UUID,
+    job_id: uuid.UUID,
+    request: Request,
+    path: str = Query(min_length=1, max_length=2048),
+    archived: bool = False,
+    directory: bool = False,
+):
+    from autoeval_runtime.debug_files import OUTPUT_ROOTS, permitted
+
+    if directory and request.app.state.settings.environment not in {"development", "test"}:
+        raise HTTPException(403, "Executor diagnostics are development-only")
+    parts = path.split("/")
+    if not all(permitted(p) for p in parts) or (
+        not archived and not directory and (len(parts) < 2 or parts[0] not in OUTPUT_ROOTS)
+    ):
+        raise HTTPException(403, "Protected path")
+    return await read_files(
+        run_id,
+        job_id,
+        request,
+        "archive" if archived else "preview",
+        path,
+        0,
+        public=not directory,
+        download=True,
+    )
+
+
 async def read_isolated(session, settings, job, query):
     model = (
         ExecutionShardEnvironment
@@ -235,14 +278,29 @@ async def read_isolated(session, settings, job, query):
     adapter = await isolated_transport(
         session, settings, env.resource_id, job.id, env.template, container_id=env.container_id
     )
+    adapter.host_output_path = env.host_output_path
+    if env.host_output_path:
+        query = {**query, "output_mount": env.host_output_path}
     await adapter.validate({"kind": "framework_smoke"})
     root = await adapter.job_root(str(job.id))
+    if query["view"] == "download":
+
+        async def read(part):
+            return await asyncio.to_thread(read_store, adapter, {**query, **part}, owned_root=root)
+
+        return await collect_file(read, query["binary_preview"])
     return await asyncio.to_thread(read_store, adapter, query, owned_root=root)
 
 
-async def read_files(run_id, job_id, request, view, path, offset, *, public=False):
+async def read_files(run_id, job_id, request, view, path, offset, *, public=False, download=False):
     settings = request.app.state.settings
     metadata_fallback = False
+    partial = None
+    filename = path
+
+    def respond(result):
+        return attachment(result, filename) if download else envelope(result, request)
+
     async with request.app.state.sessions() as session:
         job = await session.scalar(
             select(DatasetExecution).where(
@@ -266,7 +324,7 @@ async def read_files(run_id, job_id, request, view, path, offset, *, public=Fals
                 raise HTTPException(404, "Job not found in task")
             resource = frozen
             if view in {"archive", "archive-directory"}:
-                return envelope({"state": "missing_file"}, request)
+                return respond({"state": "missing_file"})
             binding = frozen["resource"]["debug_storage"]
         else:
             if view in {"archive", "archive-directory"}:
@@ -278,10 +336,14 @@ async def read_files(run_id, job_id, request, view, path, offset, *, public=Fals
                     path,
                     offset,
                     directory=view == "archive-directory",
+                    download=download,
                 )
-                if not archived or archived["state"] != "not_archived":
-                    return envelope(archived or {"state": "missing_file"}, request)
-                path, view, metadata_fallback = archived["live_path"], "preview", True
+                if archived and archived.get("download_available") is False:
+                    partial, view, metadata_fallback = archived, "preview", True
+                elif archived and archived["state"] == "not_archived":
+                    path, view, metadata_fallback = archived["live_path"], "preview", True
+                else:
+                    return respond(archived or {"state": "missing_file"})
             binding = resource_for_task(frozen.get("resource", {}), job.task_id).get(
                 "debug_storage"
             )
@@ -300,7 +362,14 @@ async def read_files(run_id, job_id, request, view, path, offset, *, public=Fals
             if view == "log":
                 return await archived_job_log(session, settings, run_id, job)
             return await archived_files(
-                session, settings, run_id, job, path, offset, directory=view == "directory"
+                session,
+                settings,
+                run_id,
+                job,
+                path,
+                offset,
+                directory=view == "directory",
+                download=download,
             )
 
         terminal = job is not None and job.state in {
@@ -316,8 +385,10 @@ async def read_files(run_id, job_id, request, view, path, offset, *, public=Fals
             archived = await archive()
             if archived and archived["state"] == "not_archived":
                 path, metadata_fallback = archived["live_path"], True
+            elif archived and archived.get("download_available") is False:
+                partial, view, metadata_fallback = archived, "preview", True
             elif archived and archived["state"] != "missing_file":
-                return envelope(archived, request)
+                return respond(archived)
         query = {
             "job": str(job_id),
             "path": path,
@@ -325,7 +396,10 @@ async def read_files(run_id, job_id, request, view, path, offset, *, public=Fals
             "view": view,
             "binary_preview": settings.environment in {"development", "test"} and view != "log",
         }
+
         try:
+            if download:
+                query["view"] = "download"
             if job is not None and job.payload.get("execution_template"):
                 result = await read_isolated(session, settings, job, query)
             elif binding:
@@ -334,7 +408,9 @@ async def read_files(run_id, job_id, request, view, path, offset, *, public=Fals
                 result = {"state": "unverified" if terminal else "pending"}
         except STORAGE_ERRORS:
             result = {"state": "unavailable"}
-        if metadata_fallback and result["state"] in {
+        if partial:
+            result = {**partial, "download_available": result["state"] == "text"}
+        elif metadata_fallback and result["state"] in {
             "removed",
             "missing_file",
             "unverified",
@@ -367,10 +443,16 @@ async def read_files(run_id, job_id, request, view, path, offset, *, public=Fals
                 result = archived
     if result["state"] == "forbidden":
         raise HTTPException(403, "Protected path")
-    return envelope(result, request)
+    return respond(result)
 
 
 async def read_bound(session, settings, resource, binding, query):
+    if query["view"] == "download":
+
+        async def read(part):
+            return await read_bound(session, settings, resource, binding, {**query, **part})
+
+        return await collect_file(read, query["binary_preview"])
     adapter = await transport(session, settings, resource)
     result = await asyncio.to_thread(browse_store, adapter, binding, query)
     if (

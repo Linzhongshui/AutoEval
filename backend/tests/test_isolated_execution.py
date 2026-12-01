@@ -54,6 +54,25 @@ def test_template_requires_selected_node_to_offer_exact_tool_revision(tmp_path, 
     assert execution_template(settings, node, task) is None
 
 
+def test_host_socket_only_selected_for_new_matching_deepswe_jobs(tmp_path):
+    import json
+
+    node = str(uuid4())
+    base = {"revision": "rev", "image_id": "sha256:" + "a" * 64}
+    private = dict(base, private_docker=True)
+    host = dict(base, host_docker_helper="/opt/autoeval/socket-helper")
+    path = tmp_path / "nodes.json"
+    path.write_text(json.dumps({node: {"executors": {"harbor": private, "deepswe_host_socket": host}}}))
+    settings = SimpleNamespace(planning_container_config=str(path))
+    task = {"dataset": "DeepSWE", "tool": {"revision": "rev"}, "compilation": {"config": {}}}
+    selected = execution_template(settings, node, task)
+    assert selected["host_docker_helper"] == host["host_docker_helper"]
+    assert selected["shared_trial_workdir"]
+    assert execution_template(settings, node, dict(task, execution_template=selected)) == selected
+    for old in (dict(task, dataset="AutomationBench"), dict(task, execution_template=private)):
+        assert "host_docker_helper" not in execution_template(settings, node, old)
+
+
 def test_container_identity_must_match_owner_even_when_name_and_image_match():
     import json
 
@@ -173,7 +192,8 @@ async def test_failed_removal_retains_lease_until_reconciled(monkeypatch, enviro
 
     owner = uuid4()
     row = SimpleNamespace(
-        resource_id=uuid4(), template={}, state="cleanup_pending", container_id=None
+        resource_id=uuid4(), template={}, state="cleanup_pending", container_id=None,
+        host_output_path=None,
     )
     remove = AsyncMock(side_effect=[OSError("SSH disconnected"), True])
     release = AsyncMock()

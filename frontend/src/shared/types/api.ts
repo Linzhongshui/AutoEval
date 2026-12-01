@@ -1219,6 +1219,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/autoeval/v1/evaluation-tasks/{run_id}/jobs/{job_id}/download": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Job Download */
+        get: operations["job_download_api_autoeval_v1_evaluation_tasks__run_id__jobs__job_id__download_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/autoeval/v1/test-configs/{config_id}/execution-spec": {
         parameters: {
             query?: never;
@@ -2844,6 +2861,18 @@ export interface components {
             /** Request Id */
             request_id: string;
         };
+        /** Envelope[TaskEnvironmentFields] */
+        Envelope_TaskEnvironmentFields_: {
+            data: components["schemas"]["TaskEnvironmentFields"];
+            /** Request Id */
+            request_id: string;
+        };
+        /** Envelope[TaskRoundsView] */
+        Envelope_TaskRoundsView_: {
+            data: components["schemas"]["TaskRoundsView"];
+            /** Request Id */
+            request_id: string;
+        };
         /** Envelope[Union[ExecutorDirectory, ExecutorFileStatus]] */
         Envelope_Union_ExecutorDirectory__ExecutorFileStatus__: {
             /** Data */
@@ -2914,6 +2943,26 @@ export interface components {
             data: components["schemas"]["JobAttempt"][];
             /** Request Id */
             request_id: string;
+        };
+        /** ExecutionEnvironmentView */
+        ExecutionEnvironmentView: {
+            /** Resource Id */
+            resource_id: string;
+            /** Host */
+            host: string | null;
+            /** Tool */
+            tool: string;
+            /** Revision */
+            revision: string;
+            /** Container Id */
+            container_id: string | null;
+            /** State */
+            state: string;
+            /**
+             * Host Output Path
+             * @description 经核验的测评机原始输出绝对路径
+             */
+            host_output_path?: string | null;
         };
         /** ExecutionSpecData */
         ExecutionSpecData: {
@@ -3002,6 +3051,8 @@ export interface components {
             end: number;
             /** Size */
             size: number;
+            /** Download Available */
+            download_available?: boolean | null;
         };
         /** ExplorationSubmitted */
         ExplorationSubmitted: {
@@ -3150,6 +3201,16 @@ export interface components {
             /** State */
             state?: string | null;
         };
+        /** JobEnvironmentView */
+        JobEnvironmentView: {
+            /** Round */
+            round: number;
+            /** Job Id */
+            job_id: string;
+            /** Dataset */
+            dataset: string;
+            environment: components["schemas"]["ExecutionEnvironmentView"];
+        };
         /** JobLogPreview */
         JobLogPreview: {
             /**
@@ -3169,6 +3230,8 @@ export interface components {
             end: number;
             /** Size */
             size: number;
+            /** Download Available */
+            download_available?: boolean | null;
             /**
              * Source
              * @enum {string}
@@ -3346,6 +3409,8 @@ export interface components {
             end: number;
             /** Size */
             size: number;
+            /** Download Available */
+            download_available?: boolean | null;
         };
         /** PageEnvelope[ConfigListItem] */
         PageEnvelope_ConfigListItem_: {
@@ -3947,6 +4012,13 @@ export interface components {
             /** Credential Ref */
             credential_ref?: string | null;
         };
+        /** TaskEnvironmentFields */
+        TaskEnvironmentFields: {
+            /** Job Environments */
+            job_environments?: components["schemas"]["JobEnvironmentView"][];
+        } & {
+            [key: string]: unknown;
+        };
         /** TaskInput */
         TaskInput: {
             /** Concurrency */
@@ -4010,6 +4082,11 @@ export interface components {
              * @default false
              */
             follow_up_enabled: boolean;
+        };
+        /** TaskRoundsView */
+        TaskRoundsView: {
+            /** Rounds */
+            rounds: components["schemas"]["TaskEnvironmentFields"][];
         };
         /** TaskSelection */
         TaskSelection: {
@@ -6188,7 +6265,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Envelope_dict_"];
+                    "application/json": components["schemas"]["Envelope_TaskEnvironmentFields_"];
                 };
             };
             /** @description Validation Error */
@@ -6219,7 +6296,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Envelope_dict_"];
+                    "application/json": components["schemas"]["Envelope_TaskRoundsView_"];
                 };
             };
             /** @description Validation Error */
@@ -6543,6 +6620,42 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Envelope_Union_OutputPreview__ExecutorFileStatus__"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    job_download_api_autoeval_v1_evaluation_tasks__run_id__jobs__job_id__download_get: {
+        parameters: {
+            query: {
+                path: string;
+                archived?: boolean;
+                directory?: boolean;
+            };
+            header?: never;
+            path: {
+                run_id: string;
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": string;
                 };
             };
             /** @description Validation Error */

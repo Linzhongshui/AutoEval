@@ -25,7 +25,7 @@ async def cached_isolated_check(sessions, settings, job_id, item, check, report,
             raise ValueError("SSH binding missing")
         key = digest(
             {
-                "format": 2,
+                "format": 3,
                 "ssh": {**resource_data(binding), "credential_ref": binding.credential_ref},
                 "task": preflight_task_identity(item),
                 "samples": item.get("samples"),

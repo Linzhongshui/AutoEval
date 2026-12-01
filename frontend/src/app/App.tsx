@@ -82,10 +82,6 @@ export function App() {
   const loginError = page.startsWith("login?") ? new URLSearchParams(page.slice(6)).get("error") : null;
   const { providers, reload: reloadProviders } = useGateProviders(auth.status === "guest");
   const localMode = auth.status === "signed-in" && auth.user.provider === "local";
-  const retryAuth = () => {
-    refresh();
-    reloadProviders();
-  };
   const evaluationPage = page === "tasks" || page.startsWith("run/") || page.startsWith("evaluate?");
   const go = (path: string) => {
     location.hash = path;
@@ -186,7 +182,7 @@ export function App() {
               onEnter={() => go("console")}
               localMode
               providers={providers}
-              onRetry={retryAuth}
+              onRetry={reloadProviders}
             />
           ) : (
             <div className="login-page">
@@ -208,17 +204,16 @@ export function App() {
     }
     return (
       <div className="login-shell">
-        <LoginPage error={loginError} onEnter={() => go("console")} localMode={false} providers={providers} onRetry={retryAuth} />
+        <LoginPage error={loginError} onEnter={() => { refresh(); go("console"); }} localMode={false} providers={providers} onRetry={reloadProviders} />
       </div>
     );
   }
   if (auth.status === "guest") {
-    // 访客（oauth 模式未登录）一律进入登录页；登录方式读取失败或为空时，
-    // 登录页呈现对应错误与重试，后端确认身份之前不放行进入控制台。
+    // 直接访问受保护页面时，用户名登录成功后保留原来的页面。
     // 仅当后端确认"会话已失效"才提示重新登录，首次访问只显示登录入口。
     return (
       <div className="login-shell">
-        <LoginPage error={null} onEnter={() => go("console")} localMode={false} providers={providers} onRetry={retryAuth} notice={reLoginNotice} />
+        <LoginPage error={null} onEnter={refresh} localMode={false} providers={providers} onRetry={reloadProviders} notice={reLoginNotice} />
       </div>
     );
   }

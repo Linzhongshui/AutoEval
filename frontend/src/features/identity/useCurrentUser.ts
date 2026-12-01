@@ -59,7 +59,7 @@ export function useCurrentUser(): {
 }
 
 // 读取可用登录方式。请求失败（failed）与空列表（ready + []）是两种不同状态：
-// 前者提示连接/配置异常，后者提示 OAuth 凭据未配置，二者都不能进入应用。
+// 第三方入口根据两种状态分别显示重试或未配置，用户名表单独立可用。
 export function useGateProviders(guest: boolean): { providers: ProvidersState; reload: () => void } {
   const [providers, setProviders] = useState<ProvidersState>({ status: "loading" });
   const [attempt, setAttempt] = useState(0);

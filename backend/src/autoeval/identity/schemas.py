@@ -2,7 +2,7 @@
 
 from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 
 class AuthResponse[T](BaseModel):
@@ -12,6 +12,16 @@ class AuthResponse[T](BaseModel):
 class ProviderOption(BaseModel):
     provider: str
     display_name: str
+
+
+class PasswordLogin(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    username: str = Field(min_length=3, max_length=64, pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
+    password: SecretStr = Field(min_length=1, max_length=128)
+
+
+class CreatePasswordUser(PasswordLogin):
+    password: SecretStr = Field(min_length=12, max_length=128)
 
 
 class CurrentUserView(BaseModel):

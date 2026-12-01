@@ -100,6 +100,10 @@ async def resolve_principal(request: Request) -> Principal | None:
     if row is None:
         return None
     user = row[0]
+    return principal_from_user(user)
+
+
+def principal_from_user(user: PlatformUser) -> Principal:
     return Principal(
         id=str(user.id),
         provider=user.provider,

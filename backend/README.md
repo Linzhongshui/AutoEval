@@ -33,6 +33,13 @@ FastAPI 提供接口，Temporal 执行工作流与活动，PostgreSQL 保存业�
 `provider:provider_uid` 写入 `AE_SUPERADMIN_ACCOUNTS`。已有可登录的有效超管时可以移除白名单。
 生产环境关闭整组 `/api/autoeval/v1/diagnostics/runs` 接口，开发和测试环境保留诊断任务。
 
+在会话登录模式（`AE_AUTH_MODE=oauth`）下，登录页同时提供用户名、GitHub 和 GitCode 入口。
+管理员和超级管理员可在「用户管理 → 创建用户名账号」中设置用户名和密码，新账号取得普通用户角色。
+用户名忽略大小写，与同名第三方账号分别管理。连续输错密码 8 次后，5 分钟内无法使用该账号登录。
+管理员建号使用 `POST /api/autoeval/v1/admin/users`，用户名登录使用 `POST /api/autoeval/v1/auth/password`，
+两者均接收 JSON 字段 `username`、`password`。登录后使用与 OAuth 相同的会话和退出入口。
+第三方入口按 `AE_OAUTH_ENABLED_PROVIDERS` 和对应应用凭据启用，缺少配置时按钮显示「未配置」。
+
 身份和权限数据库专项使用 `AE_INFRA_TEST=1` 和 `AE_INFRA_DATABASE_URL`。
 先将 `AE_DATABASE_URL` 指向同一隔离 PostgreSQL 并在 `backend/` 执行
 `uv run alembic upgrade head`。报告证据专项还需可写的测试用 S3 桶。

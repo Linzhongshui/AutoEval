@@ -2,11 +2,13 @@
 
 import asyncio
 import copy
+import io
 import json
 import os
 import subprocess
 import sys
 import uuid
+import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -25,6 +27,7 @@ from autoeval.catalog.standard_inputs import (
     digest,
     discover,
     merge,
+    repository_bundle,
 )
 from autoeval.entrypoints.api import create_app
 from autoeval.infrastructure.config import Settings
@@ -34,6 +37,39 @@ FIXTURE = Path(__file__).parent / "fixtures/standard_inputs/upstream.json"
 
 def bundle():
     return Bundle.model_validate_json(FIXTURE.read_bytes())
+
+
+@pytest.mark.parametrize("limit_on_tree", [False, True])
+async def test_rate_limited_preview_uses_official_archive(limit_on_tree):
+    expected = bundle()
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w") as source:
+        source.comment = expected.revision.encode()
+        for path, raw in expected.files.items():
+            source.writestr("repo-main/" + path, raw)
+        source.writestr("repo-main/README.md", "ignored")
+
+    def respond(request):
+        if request.url.host == "api.github.com":
+            if limit_on_tree and "/commits/" in request.url.path:
+                return httpx.Response(200, json={"sha": expected.revision})
+            return httpx.Response(403, headers={"x-ratelimit-remaining": "0"})
+        ref = expected.revision if limit_on_tree else "main"
+        assert str(request.url) == f"https://codeload.github.com/SJTUyh/AutoEval-Standard/zip/{ref}"
+        return httpx.Response(200, content=archive.getvalue())
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        assert await repository_bundle(client, "main") == expected
+
+
+async def test_preview_preserves_access_denied():
+    def respond(request):
+        assert request.url.host == "api.github.com"
+        return httpx.Response(403)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        with pytest.raises(httpx.HTTPStatusError):
+            await repository_bundle(client, "main")
 
 
 def alpha5_bundle():

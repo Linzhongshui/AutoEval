@@ -15,6 +15,7 @@ from autoeval.catalog.adaptor_versions import LEGACY_ADAPTOR, RUNTIME_FIELDS
 from autoeval.catalog.datasets import DatasetManifest
 from autoeval.catalog.standard_compilation import validate_config
 from autoeval.catalog.standard_inputs import (
+    STANDARD_REPO,
     CompilationDisplayName,
     StandardInputCompilation,
     StandardInputVersion,
@@ -48,6 +49,7 @@ from autoeval.planning.schemas import (
 )
 from autoeval.planning.schemas import ResourceRef as ResourceRef
 from autoeval.planning.schemas import TaskInput as TaskInput
+from autoeval.planning.standard_selection import router as standard_selection_router
 
 
 class IdOnly(BaseModel):
@@ -81,6 +83,8 @@ class ProbeReconciled(BaseModel):
 class CompilationOption(BaseModel):
     tool_revisions: list[str] = Field(default_factory=list)
     display_name: str | None = None
+    standard_revision: str | None = None
+    standard_version_name: str | None = None
     id: str
     dataset: str | None
     label: str
@@ -137,6 +141,7 @@ class AppliedPlan(BaseModel):
 
 
 router = APIRouter(prefix="/api/autoeval/v1/planning", tags=["task planning"])
+router.include_router(standard_selection_router)
 
 class CompilationName(Strict):
     name: str = Field(min_length=1, max_length=128)
@@ -163,6 +168,7 @@ async def copy_compilation(compilation_id: uuid.UUID, body: CompilationCopy, req
         if not original or compilation_id in request.app.state.settings.archived_compilation_ids:
             raise HTTPException(404, "执行配置不存在")
         payload = copy.deepcopy(original.payload)
+        payload.pop("content_key", None)  # Copies have their own execution settings.
         if not payload.get("input_ready"):
             raise HTTPException(422, "源配置尚未就绪")
         config = payload["config"]
@@ -290,6 +296,7 @@ async def options(request: Request, offset: int = 0, limit: int = 100, include_t
             )
         )
         sources = {r.id: r.benchmark for r in source_rows}
+        standard_revisions = {r.id: r.revision for r in source_rows if r.repository == STANDARD_REPO}
         labels = {r.id: r.source_model + " / " + r.benchmark for r in source_rows}
         tool_revisions = {}
         for dataset, binding, contract in (await session.execute(
@@ -326,6 +333,8 @@ async def options(request: Request, offset: int = 0, limit: int = 100, include_t
                             if sources.get(c.input_id) == "GPQA_Diamond"
                             else sources.get(c.input_id),
                             "display_name": names.get(c.id),
+                            "standard_revision": standard_revisions.get(c.input_id),
+                            "standard_version_name": c.payload.get("standard_version_name"),
                             "tool_revisions": sorted(tool_revisions.get(
                                 c.id if c.id in scoped_manifests else ("GPQA" if sources.get(c.input_id) == "GPQA_Diamond" else sources.get(c.input_id)), set()
                             )),

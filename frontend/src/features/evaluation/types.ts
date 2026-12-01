@@ -12,6 +12,7 @@ export type Target = {
   remote_model: string;
   base_url: string;
   model_key: string;
+  model_name?: string;
   model_version: string;
   default_config_version_id: string | null;
 };

@@ -1,4 +1,5 @@
 import { datasetIdentity } from "../catalog/datasetIdentities";
+import { displayModelName } from "../catalog/modelIdentities";
 import type { CuratedRecord } from "./DataWorkbench";
 
 export type ComparisonGroup = {
@@ -11,9 +12,6 @@ export const datasetPriority = (name: string) => {
  const value = name.toLowerCase().replace(/[^a-z0-9]/g, "");
  return value.includes("gpqadiamond") ? 0 : value.includes("deepswe") ? 1 : value.includes("terminalbench") ? 2 : value.includes("automationbench") ? 3 : value.includes("mmmupro") ? 4 : value.includes("gpqa") ? 5 : 6;
 };
-// 仅归一化平台服务别名，保留官方来源披露的模型标识。
-const MODEL_ALIASES: Record<string, string> = { "deepseek-flash": "deepseek-ai/DeepSeek-V4.1-Flash-1017" };
-export const displayModelName = (name: string) => MODEL_ALIASES[name.trim().toLowerCase()] ?? name;
 const PUBLISHER_PERCENT_DATASETS = new Set(["AutomationBench", "GPQA-Diamond"]);
 const HIDDEN_REFERENCE_SOURCE = "official-ms-56a6dd9854fd8da9184dd928cbfa3af6";
 

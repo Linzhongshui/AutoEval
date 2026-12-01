@@ -234,10 +234,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /**
-         * Repository Tags
-         * @description Current repository labels only; immutable input identities remain commit-based.
-         */
+        /** Repository Tags */
         get: operations["repository_tags_api_autoeval_v1_standard_inputs_tags_get"];
         put?: never;
         post?: never;
@@ -533,6 +530,23 @@ export interface paths {
         put?: never;
         /** Submit */
         post: operations["submit_api_autoeval_v1_aisbench_monitored_runs_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/autoeval/v1/planning/batch-configure": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Configure Selection */
+        post: operations["configure_selection_api_autoeval_v1_planning_batch_configure_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2244,6 +2258,10 @@ export interface components {
             tool_revisions?: string[];
             /** Display Name */
             display_name?: string | null;
+            /** Standard Revision */
+            standard_revision?: string | null;
+            /** Standard Version Name */
+            standard_version_name?: string | null;
             /** Id */
             id: string;
             /** Dataset */
@@ -2378,6 +2396,34 @@ export interface components {
             updates: {
                 [key: string]: unknown;
             };
+        };
+        /** ConfigureSelection */
+        ConfigureSelection: {
+            /**
+             * Target Id
+             * Format: uuid
+             */
+            target_id: string;
+            /** Datasets */
+            datasets: ("GPQA" | "MMMU-Pro" | "DeepSWE" | "AutomationBench")[];
+            /** Resource Ids */
+            resource_ids?: string[];
+            /** Revision */
+            revision?: string | null;
+        };
+        /** ConfiguredDataset */
+        ConfiguredDataset: {
+            /**
+             * Dataset
+             * @enum {string}
+             */
+            dataset: "GPQA" | "MMMU-Pro" | "DeepSWE" | "AutomationBench";
+            /** Compilation Id */
+            compilation_id?: string | null;
+            /** Display Name */
+            display_name?: string | null;
+            /** Blocking Reasons */
+            blocking_reasons?: string[];
         };
         /** Confirm */
         Confirm: {
@@ -2721,6 +2767,13 @@ export interface components {
             data: {
                 [key: string]: unknown;
             };
+            /** Request Id */
+            request_id: string;
+        };
+        /** Envelope[list[ConfiguredDataset]] */
+        Envelope_list_ConfiguredDataset__: {
+            /** Data */
+            data: components["schemas"]["ConfiguredDataset"][];
             /** Request Id */
             request_id: string;
         };
@@ -4448,7 +4501,7 @@ export interface operations {
                 include_test?: boolean;
                 revision?: string;
                 source_model?: string | null;
-                dataset?: string | null;
+                dataset?: string[] | null;
                 include_operator?: boolean;
             };
             header?: never;
@@ -4850,6 +4903,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    configure_selection_api_autoeval_v1_planning_batch_configure_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConfigureSelection"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Envelope_list_ConfiguredDataset__"];
                 };
             };
             /** @description Validation Error */

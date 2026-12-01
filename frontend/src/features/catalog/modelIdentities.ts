@@ -1,3 +1,7 @@
+// 平台服务别名与登记模型的对应关系，目录匹配和成绩展示共用。
+const MODEL_ALIASES: Record<string, string> = { "deepseek-flash": "deepseek-ai/DeepSeek-V4.1-Flash-1017" };
+export const displayModelName = (name: string) => MODEL_ALIASES[name.trim().toLowerCase()] ?? name;
+
 export const modelIdentities: Record<string, { vendor: string; huggingface_id: string }> = {
   "Qwen/Qwen2.5-VL-3B-Instruct": {
     "vendor": "阿里通义千问",

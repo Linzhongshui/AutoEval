@@ -8,9 +8,10 @@ import subprocess
 import uuid
 from pathlib import PurePosixPath
 from time import monotonic
+from typing import Annotated
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import ForeignKey, Index, String, UniqueConstraint, func, or_, select, text
 from sqlalchemy.dialects.postgresql import JSONB
@@ -39,6 +40,7 @@ from autoeval.catalog.standard_compilation import (
 from autoeval.catalog.standard_compilation import (
     FILES as FILES,
 )
+from autoeval.catalog.standard_compilation import autocomplete_template as autocomplete_template
 from autoeval.catalog.standard_compilation import (
     compile_config as compile_config,
 )
@@ -56,6 +58,7 @@ from autoeval.catalog.standard_compilation import (
 )
 from autoeval.catalog.standard_compilation import (
     read_repository_config,
+    repository_body,
 )
 from autoeval.catalog.standard_compilation import (
     reject_secrets as reject_secrets,
@@ -66,6 +69,7 @@ from autoeval.catalog.standard_compilation import (
 from autoeval.catalog.standard_compilation import (
     validate_config as validate_config,
 )
+from autoeval.catalog.standard_environment import repository_environment
 from autoeval.infrastructure.models import Base, Record
 from autoeval.reporting.data_workbench import development
 from autoeval.resources.models import SSHResourceBinding, TargetBinding
@@ -221,19 +225,26 @@ async def dataset_registrations(request: Request):
 
 @router.get("/tags")
 async def repository_tags(request: Request):
-    """Current repository labels only; immutable input identities remain commit-based."""
-    state = request.app.state
+    return envelope(await cached_repository_tags(request.app.state), request)
+
+
+async def cached_repository_tags(state):
     if not hasattr(state, "standard_tags_lock"):
         state.standard_tags_lock = asyncio.Lock()
         state.standard_tags_cache = None
     async with state.standard_tags_lock:
         cached = state.standard_tags_cache
         if cached is not None and cached[0] > monotonic():
-            return envelope(cached[1], request)
+            return cached[1]
         result = await fetch_repository_tags()
         ttl = 300 if result["status"] == "available" else 15
         state.standard_tags_cache = (monotonic() + ttl, result)
-        return envelope(result, request)
+        return result
+
+
+def version_name(tags, revision):
+    names = sorted(t["name"] for t in tags["tags"] if t["revision"] == revision)
+    return names[0] if names else revision[:12]
 
 
 async def fetch_repository_tags():
@@ -518,7 +529,7 @@ async def versions(
     include_test: bool = False,
     revision: str = "latest",
     source_model: str | None = None,
-    dataset: str | None = None,
+    dataset: Annotated[list[str] | None, Query()] = None,
     include_operator: bool = False,
 ):
     if offset < 0 or not 1 <= limit <= 100:
@@ -540,8 +551,9 @@ async def versions(
             query = query.where(StandardInputVersion.revision == revision)
         if source_model:
             query = query.where(func.lower(directory_model_expression()) == source_model.lower())
-        if dataset:
-            query = query.where(func.lower(StandardInputVersion.benchmark) == dataset.lower())
+        benchmarks = [name.lower() for name in dataset or [] if name]
+        if benchmarks:
+            query = query.where(func.lower(StandardInputVersion.benchmark).in_(benchmarks))
         if model_id:
             query = query.where(
                 StandardInputVersion.id.in_(
@@ -615,19 +627,6 @@ async def detail(input_id: uuid.UUID, request: Request):
         )
 
 
-def autocomplete_template(entry):
-    """Build a deterministic input-only template from pinned repository evidence."""
-    source = entry["files"].get("benchmark_config.json")
-    if not source:
-        return {}
-    template = read_repository_config(source)
-    template["params"] = {
-        key: value for key, value in template["params"].items() if key not in ENVIRONMENT
-    }
-    validate_config(template)
-    return template
-
-
 def image_tool_root(body, settings):
     if body.execution != "docker" or body.tool_root:
         return body
@@ -684,18 +683,10 @@ async def autocomplete_input(input_id: uuid.UUID, body: CompileInput, request: R
             if len(candidates) == 1:
                 target = candidates[0]
         try:
-            template = autocomplete_template(row.payload)
-            version = "auto.v1." + digest(template)[:16]
-            candidate = body.model_copy(
-                update={
-                    "model_id": model_id,
-                    "target_id": target.id if target else None,
-                    "template": template,
-                    "template_version": version,
-                    "input_policy": "repository",
-                }
-            )
-            candidate = image_tool_root(candidate, request.app.state.settings)
+            candidate = repository_body(row.payload, body.model_copy(update={
+                "model_id": model_id, "target_id": target.id if target else None,
+            }))
+            candidate = await resolve_environment(session, row, candidate, request)
             preview = compile_config(row.payload, candidate, target)
             preview.update(input_readiness(row.payload, preview))
         except ValueError as exc:
@@ -705,11 +696,11 @@ async def autocomplete_input(input_id: uuid.UUID, body: CompileInput, request: R
                 "candidate": candidate.model_dump(mode="json"),
                 "preview": preview,
                 "template_source": "benchmark_config.json"
-                if not row.payload["startup_missing"]
-                else "repository-startup-missing:" + row.revision,
+                if "benchmark_config.json" in row.payload["files"]
+                else "平台启动模板 v1 · " + row.benchmark,
                 "requires_confirmation": True,
                 "notes": [
-                    "模型名忽略大小写匹配；只有唯一模型与唯一服务可自动选择。",
+                    "优先使用已选的平台模型和模型服务。未选模型时按名称匹配，只有唯一匹配才会填入；未选服务时使用该模型唯一的已登记服务。",
                     "未绑定的资源路径与Agent参数不推测，请填写并确认。",
                     "预览不保存、不批准、不执行；确认后保存新的不可变编译快照。",
                 ],
@@ -733,50 +724,91 @@ async def compile_input(input_id: uuid.UUID, body: CompileInput, request: Reques
         )
         if body.target_id and (not target_version or target_version.asset_id != body.model_id):
             raise HTTPException(422, "Target must belong to selected model")
-        if body.resource_ids:
-            bound = await session.scalars(
-                select(SSHResourceBinding.id).where(SSHResourceBinding.id.in_(body.resource_ids))
-            )
-            if set(bound) != set(body.resource_ids):
-                raise HTTPException(422, "Execution resources must be registered SSH bindings")
         try:
-            body = image_tool_root(body, request.app.state.settings)
+            if body.input_policy == "repository":
+                body = repository_body(row.payload, body)
+                body = await resolve_environment(session, row, body, request)
+            else:
+                await registered_resources(session, body.resource_ids)
+                body = image_tool_root(body, request.app.state.settings)
             result = compile_config(row.payload, body, target)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
+        tags = await cached_repository_tags(request.app.state) if row.repository == STANDARD_REPO else None
+        saved = await save_compilation(session, row, body, result, tags)
+        return envelope({**saved.payload, "id": str(saved.id)}, request)
+
+
+async def registered_resources(session, selected):
+    query = select(SSHResourceBinding.id)
+    if selected:
+        query = query.where(SSHResourceBinding.id.in_(selected))
+    registered = set(await session.scalars(query))
+    if selected and registered != set(selected):
+        raise HTTPException(422, "Execution resources must be registered SSH bindings")
+    return registered
+
+
+async def resolve_environment(session, row, body, request, registered=None, *, automatic=False):
+    if registered is None:
+        registered = await registered_resources(session, body.resource_ids)
+    history = await session.scalars(
+        select(StandardInputCompilation.payload)
+        .join(StandardInputVersion, StandardInputVersion.id == StandardInputCompilation.input_id)
+        .where(
+            StandardInputVersion.benchmark == row.benchmark,
+            StandardInputCompilation.payload["input_ready"].as_boolean().is_(True),
+            StandardInputCompilation.payload["runtime_config"].has_key("resource_ids"),
+            StandardInputCompilation.id.notin_(request.app.state.settings.archived_compilation_ids),
+        )
+    )
+    return repository_environment(
+        row.payload, body, request.app.state.settings, registered, history, automatic=automatic
+    )
+
+
+async def save_compilation(session, row, body, result, tags):
+    result.update(
+        input_id=str(row.id),
+        model_id=str(body.model_id) if body.model_id else None,
+        source_revision=row.revision,
+    )
+    await session.execute(
+        text("SELECT pg_advisory_xact_lock(hashtext(:key))"),
+        {"key": str(row.id) + body.template_version},
+    )
+    prior = await session.scalar(
+        select(StandardInputCompilation)
+        .where(
+            StandardInputCompilation.input_id == row.id,
+            StandardInputCompilation.payload["template_version"].astext == body.template_version,
+        )
+        .limit(1)
+    )
+    if prior and prior.payload["template_sha256"] != result["template_sha256"]:
+        raise HTTPException(409, "Template version is immutable; choose a new version")
+    result.pop("sha256", None)
+    content_key = digest(result)
+    # Presentation labels can move or be unavailable offline. Reuse by compiled content.
+    existing = await session.scalar(
+        select(StandardInputCompilation).where(
+            StandardInputCompilation.input_id == row.id,
+            or_(
+                StandardInputCompilation.sha256 == content_key,
+                StandardInputCompilation.payload["content_key"].astext == content_key,
+            ),
+        )
+    )
+    if existing:
+        return existing
+    if tags is not None:
         result.update(
-            input_id=str(row.id),
-            model_id=str(body.model_id) if body.model_id else None,
-            source_revision=row.revision,
+            content_key=content_key, standard_version_name=version_name(tags, row.revision)
         )
-        await session.execute(
-            text("SELECT pg_advisory_xact_lock(hashtext(:key))"),
-            {"key": str(row.id) + body.template_version},
-        )
-        prior = await session.scalar(
-            select(StandardInputCompilation)
-            .where(
-                StandardInputCompilation.input_id == row.id,
-                StandardInputCompilation.payload["template_version"].astext
-                == body.template_version,
-            )
-            .limit(1)
-        )
-        if prior and prior.payload["template_sha256"] != result["template_sha256"]:
-            raise HTTPException(409, "Template version is immutable; choose a new version")
-        result.pop("sha256", None)
-        result["sha256"] = digest(result)
-        await session.execute(
-            text("SELECT pg_advisory_xact_lock(hashtext(:key))"), {"key": result["sha256"]}
-        )
-        if not await session.scalar(
-            select(StandardInputCompilation.id).where(
-                StandardInputCompilation.sha256 == result["sha256"]
-            )
-        ):
-            session.add(
-                StandardInputCompilation(
-                    input_id=row.id, model_id=body.model_id, sha256=result["sha256"], payload=result
-                )
-            )
-        return envelope(result, request)
+    result["sha256"] = digest(result)
+    saved = StandardInputCompilation(
+        input_id=row.id, model_id=body.model_id, sha256=result["sha256"], payload=result
+    )
+    session.add(saved)
+    await session.flush()
+    return saved

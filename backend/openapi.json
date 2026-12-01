@@ -651,7 +651,6 @@
           "standard inputs"
         ],
         "summary": "Repository Tags",
-        "description": "Current repository labels only; immutable input identities remain commit-based.",
         "operationId": "repository_tags_api_autoeval_v1_standard_inputs_tags_get",
         "responses": {
           "200": {
@@ -911,7 +910,10 @@
             "schema": {
               "anyOf": [
                 {
-                  "type": "string"
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
                 },
                 {
                   "type": "null"
@@ -1527,6 +1529,47 @@
             "content": {
               "application/json": {
                 "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/autoeval/v1/planning/batch-configure": {
+      "post": {
+        "tags": [
+          "task planning"
+        ],
+        "summary": "Configure Selection",
+        "operationId": "configure_selection_api_autoeval_v1_planning_batch_configure_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfigureSelection"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Envelope_list_ConfiguredDataset__"
+                }
               }
             }
           },
@@ -7217,6 +7260,28 @@
             ],
             "title": "Display Name"
           },
+          "standard_revision": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Standard Revision"
+          },
+          "standard_version_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Standard Version Name"
+          },
           "id": {
             "type": "string",
             "title": "Id"
@@ -7589,6 +7654,108 @@
           "updates"
         ],
         "title": "ConfigUpdate"
+      },
+      "ConfigureSelection": {
+        "properties": {
+          "target_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Target Id"
+          },
+          "datasets": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "GPQA",
+                "MMMU-Pro",
+                "DeepSWE",
+                "AutomationBench"
+              ]
+            },
+            "type": "array",
+            "maxItems": 4,
+            "minItems": 1,
+            "title": "Datasets"
+          },
+          "resource_ids": {
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "type": "array",
+            "maxItems": 16,
+            "title": "Resource Ids"
+          },
+          "revision": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9a-f]{40}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "target_id",
+          "datasets"
+        ],
+        "title": "ConfigureSelection"
+      },
+      "ConfiguredDataset": {
+        "properties": {
+          "dataset": {
+            "type": "string",
+            "enum": [
+              "GPQA",
+              "MMMU-Pro",
+              "DeepSWE",
+              "AutomationBench"
+            ],
+            "title": "Dataset"
+          },
+          "compilation_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Compilation Id"
+          },
+          "display_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Display Name"
+          },
+          "blocking_reasons": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Blocking Reasons"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "dataset"
+        ],
+        "title": "ConfiguredDataset"
       },
       "Confirm": {
         "properties": {
@@ -8542,6 +8709,27 @@
           "request_id"
         ],
         "title": "Envelope[dict]"
+      },
+      "Envelope_list_ConfiguredDataset__": {
+        "properties": {
+          "data": {
+            "items": {
+              "$ref": "#/components/schemas/ConfiguredDataset"
+            },
+            "type": "array",
+            "title": "Data"
+          },
+          "request_id": {
+            "type": "string",
+            "title": "Request Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "data",
+          "request_id"
+        ],
+        "title": "Envelope[list[ConfiguredDataset]]"
       },
       "Envelope_list_DatasetEnvironmentPreview__": {
         "properties": {

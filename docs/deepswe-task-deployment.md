@@ -119,3 +119,22 @@ docker tag alpine@sha256:5b10f432ef3da1b8d4c7eb6c487f2f5a8f096bc91145e68878dd4a5
 ## e968d1b 执行镜像的离线 Agent
 
 使用 `offline-e968d1b-20261126` 的节点按[执行镜像更新与验证](../deploy/executors/deepswe/e968d1b/README.md)更换执行模板，并同步核对外部挂载的 AISBench runner。
+
+## 698ff2d1 执行镜像的离线 Agent
+
+对于固定到 `autoeval/r13-harbor:container-fix-offline-shared-uid` 的模板，使用[对应的 Dockerfile](../deploy/executors/deepswe/698ff2d1/Dockerfile)。它沿用原有 AISBench checkout、Harbor 源码路径和共享工作目录入口，复用离线 Agent、Mini-SWE 2.4.6 安装包和 runner 异常处理修复。
+
+在已装入两个基础镜像的 AMD64 Docker 主机，从仓库根目录执行：
+
+```bash
+set -eu
+test "$(docker image inspect -f '{{.Id}}' autoeval/r13-harbor:container-fix-offline-shared-uid)" = sha256:a7ce5417c0846940367fc0659d45de796db8e5849cb88dcc625a3d0b72ea23f1
+test "$(docker image inspect -f '{{.Id}}' autoeval/deepswe:offline-e968d1b-issue38-v1)" = sha256:31bd3acc6fdb13a9893b7570a511e4bdc9e4b6aed66a1dc674c1113cf72b0d17
+cd deploy/executors/deepswe
+docker build --pull=false --network none -f 698ff2d1/Dockerfile -t autoeval/r13-harbor:698ff2d1-issue38 .
+image_id=$(docker image inspect -f '{{.Id}}' autoeval/r13-harbor:698ff2d1-issue38)
+docker run --rm -i --network none -e LITELLM_LOCAL_MODEL_COST_MAP=True \
+  --entrypoint /opt/venvs/harbor/bin/python "$image_id" - < e968d1b/verify.py
+```
+
+验证通过后，备份本地开发环境的 `AE_PLANNING_CONTAINER_CONFIG`，将目标 SSH 节点上匹配完整 revision `698ff2d1e027c07df37bdd158b62aace2a41ae3b` 的 Harbor 执行模板的 `image_id` 更新为实测值。用新计划提交样本以冻结新的镜像身份。需要回退时，将该模板的 `image_id` 恢复为原值。

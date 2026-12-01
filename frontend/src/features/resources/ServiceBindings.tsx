@@ -14,6 +14,44 @@ type Target = { service_kind?: ServiceKind | null; id: string; remote_model: str
 type Entry = { entry: { model_name: string; conditions?: Record<string, unknown> } };
 type StandardInput = { source_model: string };
 type Choice = { value: string; label: string };
+
+function distinctModelChoices(registered: Model[], pending: Set<string>, entries: Entry[]): Choice[] {
+  const ids = new Set([...registered.map(model => model.model_id), ...pending]);
+  const fullIds = new Map<string, string>();
+  const aliases = new Map<string, Set<string>>();
+  const addAlias = (name: string, fullId: string) => {
+    const key = name.toLowerCase();
+    const matches = aliases.get(key) ?? new Set<string>();
+    matches.add(fullId.toLowerCase());
+    aliases.set(key, matches);
+  };
+  for (const id of ids) {
+    if (isModelScopeId(id)) {
+      if (!fullIds.has(id.toLowerCase())) fullIds.set(id.toLowerCase(), id);
+      addAlias(id.split("/")[1], id);
+    }
+  }
+  for (const { entry } of entries) {
+    const mapped = entry.conditions?.modelscope_model_id;
+    if (typeof mapped === "string" && fullIds.has(mapped.toLowerCase())) {
+      addAlias(entry.model_name, mapped);
+    }
+  }
+
+  const registeredIds = new Map(registered.map(model => [model.model_id, model.id]));
+  const choices = new Map<string, Choice>();
+  for (const id of ids) {
+    const key = id.toLowerCase();
+    const matches = aliases.get(key);
+    const canonical = !id.includes("/") && matches?.size === 1 ? [...matches][0] : key;
+    if (choices.has(canonical)) continue;
+    const label = fullIds.get(canonical) ?? id;
+    // Prefer the full identifier's registered versions, then an existing short-name registration.
+    choices.set(canonical, { label, value: registeredIds.get(label) ?? registeredIds.get(id) ?? label });
+  }
+  return [...choices.values()].sort((a, b) => a.label.localeCompare(b.label));
+}
+
 async function api<T>(path: string, body?: unknown): Promise<T> {
   const response = await fetch(`/api/autoeval/v1${path}`, body === undefined ? {} : {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
@@ -62,10 +100,7 @@ export function ServiceBindings({ onUse }: { onUse?: (id: string) => void }) {
     }
     setModels(registered); setModelNext(m.next_offset);
     setTargets(t.data); setTargetNext(t.next_offset);
-    setChoices([
-      ...registered.map((model) => ({ value: model.id, label: model.model_id })),
-      ...[...pending].map((id) => ({ value: id, label: id })),
-    ].sort((a, b) => a.label.localeCompare(b.label)));
+    setChoices(distinctModelChoices(registered, pending, entries?.data ?? []));
   };
   useEffect(() => { refresh().catch(() => setMessage("服务绑定暂不可用")); }, [modelOffset, targetOffset]);
   const perform = async (fn: () => Promise<void>) => {

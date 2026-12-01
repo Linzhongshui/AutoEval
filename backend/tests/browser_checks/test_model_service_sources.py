@@ -3,6 +3,100 @@ from urllib.parse import urlsplit
 import pytest
 from playwright.sync_api import expect
 
+USER = {"login": "fixture", "display_name": "Fixture", "role": "admin", "provider": "local"}
+
+
+def test_model_choices_merge_only_unambiguous_aliases(browser_page):
+    page, url, _ = browser_page
+    flash = "deepseek-ai/DeepSeek-V4.1-Flash"
+    dated = flash + "-1017"
+    r1 = "deepseek-ai/DeepSeek-R1"
+    versions_read = []
+    writes = []
+
+    def mock(route):
+        path = urlsplit(route.request.url).path.split("/api/autoeval/v1")[-1]
+        data = []
+        if route.request.method != "GET":
+            writes.append(path)
+        elif path == "/auth/me":
+            data = USER
+        elif path == "/planning/options":
+            data = {"compilations": [], "curves": [], "manifests": []}
+        elif path == "/models":
+            data = [
+                {"id": uid, "model_id": name, "name": name}
+                for uid, name in [
+                    ("short", "deepseek-v4.1-flash"),
+                    ("full", flash),
+                    ("dated", "DeepSeek-V4.1-Flash-1017"),
+                    ("alias", "serving-name"),
+                ]
+            ]
+        elif path == "/data-workbench/entries":
+            data = [
+                {"entry": {"model_name": name}}
+                for name in [
+                    dated,
+                    flash.upper(),
+                    r1,
+                    r1 + "-0528",
+                    "deepseek-v4-flash",
+                    "deepseek-v4-pro",
+                ]
+            ]
+            data.append(
+                {
+                    "entry": {
+                        "model_name": "serving-name",
+                        "conditions": {"modelscope_model_id": "Org/Other"},
+                    }
+                }
+            )
+        elif path == "/standard-inputs":
+            data = [
+                {"source_model": name} for name in ["DeepSeek-R1", "A/Shared", "B/Shared", "Shared"]
+            ]
+        elif path.endswith("/versions"):
+            versions_read.append(path)
+            data = [{"id": "version", "version": "v1"}]
+        route.fulfill(json={"data": data, "next_offset": None})
+
+    page.route("**/api/autoeval/v1/**", mock)
+    page.goto(url + "/#console")
+    page.get_by_label("规划模型服务", exact=True).click()
+    page.get_by_role("button", name="新增模型服务", exact=False).last.click()
+    drawer = page.get_by_role("dialog", name="新增模型服务")
+    picker = drawer.locator("summary").first
+    picker.click()
+    models = drawer.get_by_label("服务绑定模型", exact=True)
+    options = models.locator("option:not([hidden])")
+    expected = [
+        flash,
+        dated,
+        r1,
+        r1 + "-0528",
+        "deepseek-v4-flash",
+        "deepseek-v4-pro",
+        "Org/Other",
+        "A/Shared",
+        "B/Shared",
+        "Shared",
+    ]
+    expect(options).to_have_count(len(expected))
+    assert sorted(options.all_text_contents()) == sorted(expected)
+    for index, label in enumerate([flash, dated, "Org/Other"]):
+        if index:
+            picker.click()
+        models.select_option(label=label)
+        expect(drawer.locator("summary").nth(1)).to_have_text("请选择模型版本")
+    assert versions_read == [
+        "/models/full/versions",
+        "/models/dated/versions",
+        "/models/alias/versions",
+    ]
+    assert writes == []
+
 
 @pytest.mark.parametrize("kind", ["local", "official"])
 def test_configure_service_by_source(browser_page, kind):
@@ -35,8 +129,14 @@ def test_configure_service_by_source(browser_page, kind):
             services[0].update(route.request.post_data_json)
         elif path == "/target-bindings":
             data = services
+        elif path == "/auth/me":
+            data = USER
         elif path == "/models":
             data = [{"id": "model", "model_id": "Team/Example", "name": "Example"}]
+            data.extend(
+                {"id": f"model-{i}", "model_id": f"Team/Model-{i:02}", "name": f"Model {i}"}
+                for i in range(55)
+            )
         elif path == "/models/model/versions":
             version_reads += 1
             if kind == "local" and version_reads == 1:
@@ -69,8 +169,17 @@ def test_configure_service_by_source(browser_page, kind):
     version = drawer.locator("summary").nth(1)
     expect(version).to_have_text("请先选择模型")
     expect(version).to_have_attribute("aria-disabled", "true")
+    model_list = drawer.get_by_label("服务绑定模型", exact=True)
+    # Load the first page while the picker is still collapsed.
+    expect(model_list.locator("option:not([hidden])")).to_have_count(20)
     model.focus()
     model.press("Enter")
+    expect(model_list).to_be_visible()
+    expect(model_list.get_by_role("option", name="Team/Example")).to_be_in_viewport()
+    drawer.get_by_role("button", name="加载更多（已显示 20 / 56）").click()
+    expect(model_list.locator("option:not([hidden])")).to_have_count(40)
+    drawer.get_by_label("服务绑定模型搜索").fill("Model-54")
+    expect(model_list.get_by_role("option", name="Team/Model-54")).to_be_in_viewport()
     drawer.get_by_label("服务绑定模型搜索").press("Escape")
     expect(model).to_be_focused()
     model.click()
@@ -117,6 +226,8 @@ def test_use_saved_service(browser_page, entry):
         if route.request.method != "GET":
             writes.append(path)
         data = [row] if path.endswith("/target-bindings") else []
+        if path.endswith("/auth/me"):
+            data = USER
         if path.endswith("/planning/options"):
             data = {"compilations": [], "manifests": [], "curves": []}
         route.fulfill(json={"data": data, "next_offset": None})

@@ -62,6 +62,8 @@ select:not([size]):not([multiple]):disabled, .searchable-select > summary[aria-d
   box-shadow: var(--select-panel-shadow);
 }
 .searchable-select-panel { min-width: 0; }
+/* Let the native listbox size its rows when the details panel first opens. */
+.searchable-select:not([open]) > .searchable-select-panel { display: none; }
 .searchable-select-panel select[size] { border: 0; background: white; }
 select option, .planning-select-options > button, .resource-multi-options label {
   padding: 8px 10px;

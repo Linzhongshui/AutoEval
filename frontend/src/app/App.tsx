@@ -269,7 +269,6 @@ export function App() {
           )}
           <ChevronRight size={14} />
           <span>{title}</span>
-          <Badge>单工作空间</Badge>
           {user && (
             <>
               <span className="breadcrumb-spacer" />

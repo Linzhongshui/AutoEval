@@ -718,7 +718,20 @@ else:
                     argv += ["--env", key + "=" + value]
                 if self.template["family"] == "harbor":
                     argv += ["--env", "DOCKER_HOST=unix:///tmp/autoeval-docker.sock"]
-                    if helper := self.template.get("rootless_docker_helper"):
+                    if helper := self.template.get("host_docker_helper"):
+                        gid = self.control.command(client, [helper, "ensure", self.owner]).decode().strip()
+                        if not gid.isdecimal():
+                            raise ValueError("Invalid host Docker socket group")
+                        identity = self._shared_workdir_command(client, "ensure")
+                        path = self.shared_workdir
+                        argv += [
+                            "--group-add", gid, "--user", identity, "--env", "HOME=/tmp",
+                            "--env", f"AE_HOST_DOCKER_OWNER={self.owner}",
+                            "--mount", f"type=bind,src={path},dst={path}",
+                            "--mount", "type=bind,src=/var/run/docker.sock,dst=/tmp/autoeval-docker.sock,readonly",
+                            "--entrypoint", "/bin/sh", self.image_id, "-c", "exec sleep infinity",
+                        ]
+                    elif helper := self.template.get("rootless_docker_helper"):
                         socket = self.control.command(
                             client, [helper, "ensure", self.owner]
                         ).decode().strip()
@@ -813,6 +826,19 @@ raise SystemExit(1)
         if self.template["family"] != "harbor" or not result["execution_ready"]:
             return result
 
+        if self.template.get("host_docker_helper"):
+            try:
+                await asyncio.to_thread(
+                    self.command, ["exec", self.container_id, "docker", "autoeval-check-host-images"]
+                )
+            except (OSError, RuntimeError):
+                reason = "deepswe_host_images_unavailable"
+                result["execution_ready"] = False
+                result["blocking_reasons"] = [*result["blocking_reasons"], reason]
+                for check in result["dataset_checks"]:
+                    check["blocking_reasons"] = [*check["blocking_reasons"], reason]
+            return result
+
         # A live daemon can still lack permission to extract a trial image layer.
         script = """
 import io
@@ -891,7 +917,8 @@ finally:
                 self.control.command(client, ["docker", "rm", "-fv", row["Id"]])
             if self._find(client) is not None:
                 return False
-            if helper := self.template.get("rootless_docker_helper"):
+            helper = self.template.get("host_docker_helper") or self.template.get("rootless_docker_helper")
+            if helper:
                 self.control.command(client, [helper, "remove", self.owner])
                 if self.template.get("shared_trial_workdir"):
                     self._shared_workdir_command(client, "remove")
@@ -979,9 +1006,22 @@ def execution_template(settings, resource_id, task):
         entry = shared_execution_entry(runtime, node, family, task)
     else:
         entry = entries.get(f"{family}@{revision}", entries.get(family))
+    host_socket = (
+        family == "harbor" and task.get("dataset") == "DeepSWE"
+        and not registration and entries.get("deepswe_host_socket", {}).get("revision") == revision
+        and (frozen is None or bool(frozen.get("host_docker_helper")))
+    )
+    if host_socket:
+        entry = entries["deepswe_host_socket"]
     if not entry or entry.get("revision") != revision:
         return None
-    if family == "harbor" and entry.get("private_docker") is not True:
+    if host_socket:
+        helper = entry.get("host_docker_helper", "")
+        if not re.fullmatch(r"/(?:[\w.-]+/)*[\w.-]+", helper) or ".." in PurePosixPath(helper).parts:
+            raise ValueError("Invalid host Docker helper")
+        if entry.get("rootless_docker_helper") or entry.get("private_docker"):
+            raise ValueError("Conflicting Docker modes")
+    elif family == "harbor" and entry.get("private_docker") is not True:
         return None
     image = entry.get("image_id", "")
     mounts = entry.get("readonly_mounts", [])
@@ -998,6 +1038,9 @@ def execution_template(settings, resource_id, task):
             if key in {"AE_VALIDATED_DATASETS", "AE_HARBOR_NETWORK_CAPACITY"}
         },
     }
+    if host_socket:
+        template.update(host_docker_helper=entry["host_docker_helper"], shared_trial_workdir=True)
+        template["environment"].update(USER="autoeval", LOGNAME="autoeval", BFCL_PROJECT_ROOT="/tmp/autoeval-bfcl")
     if runtime:
         template["shared_image"] = runtime.model_dump()
     helper = entry.get("rootless_docker_helper")

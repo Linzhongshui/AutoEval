@@ -38,7 +38,7 @@ def cleanup_harbor_projects(folder):
     journal = folder / "compose-projects"
     if not journal.is_dir() or journal.is_symlink():
         return False
-    owner = uuid.UUID(folder.name).hex
+    owner = uuid.UUID(os.environ.get("AE_HOST_DOCKER_OWNER", folder.name)).hex
     project_pattern = re.compile(rf"ae-{owner}-[a-f0-9]{{16}}")
 
     def docker(*args):

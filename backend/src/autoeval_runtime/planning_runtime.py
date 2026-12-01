@@ -687,7 +687,7 @@ def scope_harbor_compose(folder, environment):
         return
     if not daemon:
         return
-    owner = uuid.UUID(folder.name).hex
+    owner = uuid.UUID(environment.get("AE_HOST_DOCKER_OWNER", folder.name)).hex
     journal = folder / "compose-projects"
     journal.mkdir(mode=0o700, exist_ok=True)
     wrapper_dir = folder / "compose-bin"

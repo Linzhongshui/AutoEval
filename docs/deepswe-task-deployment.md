@@ -105,6 +105,22 @@ docker tag alpine@sha256:5b10f432ef3da1b8d4c7eb6c487f2f5a8f096bc91145e68878dd4a5
 
 备份执行资源配置文件后，以一次原子替换同时更新 Harbor executor 的 `image_id` 和 `rootless_docker_helper`。镜像 ID 通过 `docker image inspect` 获取。回滚时恢复备份文件，并从 API 和执行 worker 分别核对两项配置。已提交任务引用自己的冻结快照，回滚或切换资源配置时应先核对该资源上仍在等待或执行的任务。
 
+### DeepSWE 使用宿主机 Docker socket
+
+在 SSH 节点的 `executors` 中为目标 revision 单独登记 `deepswe_host_socket`，字段包括 `revision`、固定 `image_id`、`readonly_mounts` 和 `host_docker_helper`。保留原 `harbor` 条目以执行 AutomationBench 和已冻结的私有引擎任务。该模式只适用于可受信任的外层 Runner；模型和测试在不挂载 Docker socket 的 Case 容器中运行。
+
+将[生命周期脚本](../deploy/executors/deepswe/host-socket/lifecycle.py)安装在宿主机，将[Docker 入口](../deploy/executors/deepswe/host-socket/docker)放在 Runner 的 PATH 首位，两个文件均需可执行。Runner 从只读的 `/opt/autoeval-cache/host-case-images.json` 读取完整标签到镜像 ID 的映射，预检时用任务 socket 逐项核对。数据集、依赖和每项作业的工作目录在宿主机与 Runner 之间使用相同的绝对路径。镜像中旧的工具路径可用符号链接指向同路径挂载。Compose 启动时使用 `--pull never`。
+
+从仓库根目录构建节点的 Runner。BASE 为节点已验证的 Harbor 镜像固定版本，TASKS 和 WHEELHOUSE 为宿主机绝对路径；新模板把这两个目录分别以原路径只读挂入容器。
+
+```sh
+docker build --network none --pull=false --build-arg BASE="$BASE" \
+  --build-arg TASKS="$TASKS" --build-arg WHEELHOUSE="$WHEELHOUSE" \
+  -t "$RUNNER_TAG" deploy/executors/deepswe/host-socket
+```
+
+清理前先停止外层 Runner，再按 Compose 项目标签匹配本作业 UUID 和 16 位摘要，回收其容器、网络和卷。保留宿主机镜像。验收时在两个独立作业上核对 daemon ID、镜像 ID、宿主机产物和 Case 挂载，然后取消一个作业，检查另一个仍然运行。移除专用条目前应先结束使用该模式的作业。
+
 ### DeepSWE Case 镜像离线缓存
 
 在持有全部 Case 镜像的 SSH 宿主机上，从仓库根目录执行下列命令。将 `TASKS` 指向含有各 Case `task.toml` 的目录，`NEW_CACHE` 指向尚未创建的版本目录。导出需要 Docker、本机 Python 3.11+ 或带 tomli 的 Python 3.9+，以及容纳导出文件和 Docker 临时数据的磁盘空间。

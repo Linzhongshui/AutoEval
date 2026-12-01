@@ -17,12 +17,12 @@ import type { components } from "../../shared/types/api";
 import { useOptions } from "../evaluation/hooks";
 import { usePolling } from "../../shared/hooks/usePolling";
 import { ManagementDrawer } from "../../shared/ui/ManagementDrawer";
-import { StandardInputs } from "../catalog/StandardInputs";
+import { StandardInputs, missingLabel, useRepositoryTags } from "../catalog/StandardInputs";
 import { ExecutionBindings } from "../catalog/ExecutionBindings";
 import { DatasetManifests } from "../catalog/DatasetManifests";
 
 type Options = {
-  compilations: { tool_revisions?: string[]; display_name?: string | null; adaptor_revision?: string; runtime_config?: Record<string, unknown>; id: string; label?: string; sha256: string; target_id: string; dataset: string; input_ready: boolean; config: { subcommand: string; params: Record<string, unknown> } }[];
+  compilations: { standard_revision?: string | null; standard_version_name?: string | null; tool_revisions?: string[]; display_name?: string | null; adaptor_revision?: string; runtime_config?: Record<string, unknown>; id: string; label?: string; sha256: string; target_id: string; dataset: string; input_ready: boolean; config: { subcommand: string; params: Record<string, unknown> } }[];
   manifests: { id: string; dataset: string; scope: string; sample_count: number; sha256?: string }[];
   curves: { id: string; target_id: string; resource_id: string; resource_kind: string; measured_at: string }[];
 };
@@ -219,7 +219,9 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
   const hosts = groupSshHosts(resources.rows);
   const hostNames = new Map(hosts.flatMap(host => host.resources.map(row => [row.id, host.label] as const)));
   const selectedHostCount = hosts.filter(host => host.resources.some(row => resourceIds.includes(row.id))).length;
+  const readGeneration = useRef(0);
   const refresh = async () => {
+    const generation = ++readGeneration.current;
     const collected: Options = { compilations: [], manifests: [], curves: [] };
     let offset: number | null = 0;
     while (offset != null) {
@@ -238,7 +240,7 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
     const seen = new Set<string>();
     collected.compilations = collected.compilations.filter(c => {
       const params = Object.fromEntries(Object.entries(c.config.params).filter(([key]) => !["work_dir", "container_name"].includes(key)));
-      const key = stable({ named: c.display_name ? c.id : undefined, target: c.target_id, dataset: c.dataset, subcommand: c.config.subcommand, adaptor: c.adaptor_revision, runtime: c.runtime_config, params });
+      const key = stable({ named: c.display_name || c.standard_revision ? c.id : undefined, target: c.target_id, dataset: c.dataset, subcommand: c.config.subcommand, adaptor: c.adaptor_revision, runtime: c.runtime_config, params });
       if (seen.has(key)) return false;
       seen.add(key); return true;
     });
@@ -248,7 +250,7 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
       if (manifests.has(key)) return false;
       manifests.add(key); return true;
     });
-    setOptions(collected);
+    if (generation === readGeneration.current) setOptions(collected);
   };
   useEffect(() => { void refresh().catch(() => setMessage("测评选项加载失败，请重试。")); }, []);
   const maxParallel = Math.max(1, Math.min(enabled.length, 4));
@@ -373,6 +375,40 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
       if (matching.length) { setResourceIds(ids => [...new Set([...ids, ...matching])]); setResource(current => current || matching[0]); }
     }
   };
+  const [configuring, setConfiguring] = useState(false);
+  const [configFeedback, setConfigFeedback] = useState<Record<string, string>>({});
+  const [configError, setConfigError] = useState("");
+  const configGeneration = useRef(0);
+  const configContext = JSON.stringify([target, enabled, manualNodeSelection.current ? resourceIds : []]);
+  useEffect(() => {
+    setConfiguring(false); setConfigFeedback({}); setConfigError("");
+    return () => { configGeneration.current += 1; };
+  }, [configContext]);
+  const configureDatasets = async () => {
+    const generation = ++configGeneration.current;
+    setConfiguring(true); setConfigError(""); setConfigFeedback({});
+    try {
+      const rows = await apiPost<components["schemas"]["ConfiguredDataset"][]>("/planning/batch-configure", {
+        target_id: target, datasets: enabled, resource_ids: resourceIds,
+      });
+      if (generation !== configGeneration.current) return;
+      await refresh();
+      if (generation !== configGeneration.current) return;
+      setSelection(current => {
+        const next = { ...current };
+        for (const row of rows) {
+          if (row.compilation_id) next[row.dataset] = { compilation: row.compilation_id, manifest: current[row.dataset]?.manifest || "" };
+        }
+        return next;
+      });
+      setConfigFeedback(Object.fromEntries(rows.map(row => [row.dataset,
+        row.compilation_id ? `已选用 ${row.display_name}` : (row.blocking_reasons || []).map(missingLabel).join("、")])));
+    } catch (error) {
+      if (generation === configGeneration.current) setConfigError(error instanceof Error ? error.message : "配置失败，请重试。");
+    } finally {
+      if (generation === configGeneration.current) setConfiguring(false);
+    }
+  };
   const allDatasetsEnabled = datasets.every(dataset => enabled.includes(dataset));
   const toggleAllDatasets = () => {
     for (const dataset of datasets) {
@@ -471,13 +507,20 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
     return () => { stopped = true; clearTimeout(timer); };
   // Resource checks follow execution selection, independently of optional estimation inputs.
   }, [preflightFingerprint, ready, checkRequest]);
+  const historicalTags = useRepositoryTags(options.compilations.some(c => !!c.standard_revision && !c.standard_version_name && !c.display_name));
+  const standardNames = new Map<string, string>();
+  for (const tag of historicalTags.tags) {
+    const previous = standardNames.get(tag.revision);
+    if (!previous || tag.name < previous) standardNames.set(tag.revision, tag.name);
+  }
   const groups = datasets.map(d => {
     const rows = options.compilations.filter(c => c.target_id === target && c.input_ready && c.dataset === d && (!Array.isArray(c.runtime_config?.resource_ids) || resources.rows.some(r => (c.runtime_config!.resource_ids as string[]).includes(r.id))));
     return {dataset: d, configs: rows.map((c, index) => ({
-      ...c, name: c.display_name || `${d} · ${c.config.subcommand === "llm_accuracy" ? "精度测评" : "Agent 测评"}${rows.length > 1 ? ` · 方案 ${index + 1}` : ""}`,
+      ...c, name: c.display_name || c.standard_version_name || (c.standard_revision && (standardNames.get(c.standard_revision) || c.standard_revision.slice(0, 12))) || `${d} · ${c.config.subcommand === "llm_accuracy" ? "精度测评" : "Agent 测评"}${rows.length > 1 ? ` · 方案 ${index + 1}` : ""}`,
     }))};
   });
   const listedConfigs = groups.flatMap(group => group.configs);
+  const standardInputs = <StandardInputs target={targets.rows.find(row => row.id === target)} datasets={enabled} />;
   return <div className="planning-layout"><section className="card stack planning-card" aria-label="发起测评">
     <h2>1. 模型服务</h2>
     <p className="planning-intro">支持 GPQA、MMMU-Pro、DeepSWE、AutomationBench 的全量或已绑定 Lite 清单。Agent 工作流通过 AISBench Harbor 执行，需绑定配置与清单并通过环境检查。</p>
@@ -485,21 +528,26 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
       <div className="planning-service-field"><div className="planning-service-heading"><label htmlFor="planning-service">模型服务</label><ManagementDrawer title="管理服务" open={managingServices} onOpenChange={setManagingServices} onDismiss={targets.retry}><ModelServices onUse={useService} /></ManagementDrawer></div><PlanningSelect id="planning-service" label="规划模型服务" value={target} options={targets.rows.map(t => ({ id: t.id, label: t.service_name || t.remote_model, detail: `${serviceLabel(t.service_kind)} · ${t.remote_model} · ${t.base_url} · ${t.id.slice(0, 8)}` }))} onChange={id => { setTarget(id); setSelection({}); }} onAdd={() => setAddingService(true)} /><ManagementDrawer title="新增模型服务" hideTrigger open={addingService} onOpenChange={setAddingService} onDismiss={targets.retry}><ServiceBindings onUse={useService} /></ManagementDrawer></div>
     </div>
     {targets.error && <p role="alert">{targets.error}</p>}
-    <div className="spread"><h2>2. 数据集与样本范围</h2>
-      <ManagementDrawer title="执行配置列表">
-        <section className="config-list"><div className="config-list-toolbar"><ManagementDrawer title="新增执行配置" onDismiss={() => void action(refresh)}><StandardInputs /></ManagementDrawer></div>
-        {listedConfigs.length ? <div className="table-wrap"><table>
-          <thead><tr><th>配置名称</th><th>数据集</th><th>操作</th></tr></thead>
-          <tbody>{listedConfigs.map(c => <tr key={c.id}>
-            <td><strong>{c.name}</strong><small title={c.id}>配置标识 · {c.id.slice(0, 8)}</small></td><td className="config-list-dataset">{c.dataset}</td>
-            <td><div className="config-list-actions"><ConfigActions config={c} model={targets.rows.find(t => t.id === c.target_id)?.remote_model || c.target_id} manifests={options.manifests} refresh={refresh} /><ConfigNameEditor id={c.id} current={c.name} onSaved={name =>
-              setOptions(previous => ({ ...previous, compilations: previous.compilations.map(row =>
-                row.id === c.id ? { ...row, display_name: name } : row) }))} /></div></td>
-          </tr>)}</tbody>
-        </table></div> : <p>{target ? "当前模型服务暂无可用执行配置。" : "请先在控制台选择模型服务。"}</p>}</section>
-      </ManagementDrawer>
+    <div className="console-section-heading planning-dataset-heading">
+      <h2 className="console-step-title">2. 数据集与样本范围</h2>
+      <div className="inline" role="group" aria-label="数据集配置操作">
+        <button type="button" className="primary" disabled={!target || !enabled.length || configuring} onClick={() => void configureDatasets()}>{configuring ? "正在配置…" : "一键配置"}</button>
+        <ManagementDrawer title="执行配置列表">
+          <section className="config-list"><div className="config-list-toolbar"><ManagementDrawer title="新增执行配置" onDismiss={() => void action(refresh)}>{standardInputs}</ManagementDrawer></div>
+          {listedConfigs.length ? <div className="table-wrap"><table>
+            <thead><tr><th>配置名称</th><th>数据集</th><th>操作</th></tr></thead>
+            <tbody>{listedConfigs.map(c => <tr key={c.id}>
+              <td><strong>{c.name}</strong><small title={c.id}>配置标识 · {c.id.slice(0, 8)}</small></td><td className="config-list-dataset">{c.dataset}</td>
+              <td><div className="config-list-actions"><ConfigActions config={c} model={targets.rows.find(t => t.id === c.target_id)?.remote_model || c.target_id} manifests={options.manifests} refresh={refresh} /><ConfigNameEditor id={c.id} current={c.name} onSaved={name =>
+                setOptions(previous => ({ ...previous, compilations: previous.compilations.map(row =>
+                  row.id === c.id ? { ...row, display_name: name } : row) }))} /></div></td>
+            </tr>)}</tbody>
+          </table></div> : <p>{target ? "当前模型服务暂无可用执行配置。" : "请先在控制台选择模型服务。"}</p>}</section>
+        </ManagementDrawer>
+      </div>
     </div>
-    <p className="muted">勾选后默认选择第一项可用执行配置，并填入绑定资源和唯一的全量清单。可手动更改配置和样本范围。</p>
+    <p className="muted">勾选数据集后，点击「一键配置」即可按最新导入的标准生成执行配置。也可直接选择已有配置和样本范围。</p>
+    {configError && <p role="alert">{configError}</p>}
     <div className="dataset-select-all-mobile">{selectAllButton}</div>
     <TableWrap><table className="planning-table"><thead><tr><th scope="col">{selectAllButton}</th><th>数据集</th><th>执行配置</th><th>样本范围</th><th>状态</th></tr></thead><tbody>{datasets.map(d => {
       const active = enabled.includes(d);
@@ -519,8 +567,9 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
           <DatasetSelect label={`${d} 执行配置`} disabled={!active || !target}
             value={selection[d]?.compilation || ""}
             placeholder={!target ? "先选择模型服务" : !configs.length ? "暂无可用配置" : "请选择执行配置"}
-            options={configs.map(c => ({ id: c.id, label: c.name }))}
+            options={configs.map(c => ({ id: c.id, label: configs.some(other => other.id !== c.id && other.name === c.name) ? `${c.name} · ${c.id.slice(0, 8)}` : c.name }))}
             onChange={compilation => setSelection(rows => ({ ...rows, [d]: { ...rows[d], compilation } }))} />
+          {active && configFeedback[d] && <small role="status">{configFeedback[d]}</small>}
           {active && planned && <small>{hostNames.get(planned.assigned_resource_id)} · {planned.execution_mode}
             {planned.blocking_reasons.length ? " · " + describePreflight(planned.blocking_reasons)
               : planned.readonly_mounts?.map(m => <span key={typeof m === "string" ? m : m.target}> · {typeof m === "string" ? m : m.target}</span>)}</small>}
@@ -543,7 +592,7 @@ export function TaskPlanning({ poolRevision, onManagePool, initialTarget = "" }:
       return <p className="notice" key={dataset}>{dataset} 配置需使用执行资源：{names.join("、")}。请切换资源后选择配置。</p>;
     })}
     <details className="planning-management"><summary>管理配置与清单 · 缺少配置时在此维护</summary>
-    <div className="inline"><ManagementDrawer title="配置标准" onDismiss={() => void action(refresh)}><StandardInputs /></ManagementDrawer><ManagementDrawer title="管理样本清单"><DatasetManifests /></ManagementDrawer><ManagementDrawer title="登记执行规则"><ExecutionBindings /></ManagementDrawer><button onClick={() => void action(refresh)}>刷新配置与清单</button></div>
+    <div className="inline"><ManagementDrawer title="配置标准" onDismiss={() => void action(refresh)}>{standardInputs}</ManagementDrawer><ManagementDrawer title="管理样本清单"><DatasetManifests /></ManagementDrawer><ManagementDrawer title="登记执行规则"><ExecutionBindings /></ManagementDrawer><button onClick={() => void action(refresh)}>刷新配置与清单</button></div>
     </details>
     <p className="muted">执行配置来自标准输入编译；并发仅为默认值，请在下方执行策略中自定义调整。样本清单须绑定已登记的工具与评分规则。</p>
     {incomplete && <p role="alert">请为已启用的数据集补全执行配置和样本范围。</p>}

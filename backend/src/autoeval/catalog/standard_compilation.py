@@ -413,7 +413,33 @@ def discover(bundle):
     return result
 
 
+def autocomplete_template(entry):
+    source = entry["files"].get("benchmark_config.json")
+    if source:
+        template = read_repository_config(source)
+        template["params"] = {
+            key: value for key, value in template["params"].items() if key not in ENVIRONMENT
+        }
+        return template
+    subcommand = BENCHMARKS[entry["benchmark"]][2]
+    parallelism = "batch_size" if subcommand == "llm_accuracy" else "n_concurrent_trials"
+    return {"tool": "ais_bench", "subcommand": subcommand,
+            "params": {"max_num_workers": 1, parallelism: 1}}
+
+
+def repository_body(entry, body):
+    template = autocomplete_template(entry)
+    version = "auto.v2." + digest(template)[:16]
+    return body.model_copy(update={
+        "input_policy": "repository", "template": template, "template_version": version,
+        "resource_ids": sorted(body.resource_ids),
+        "adjustments": body.adjustments if body.adjustments.get("params") else {},
+    })
+
+
 def compile_config(entry, body, target=None):
+    if body.input_policy == "repository":
+        body = repository_body(entry, body)
     standard = read_repository_config(entry["files"]["standard_config.json"])
     base = {"tool": "ais_bench", "subcommand": standard["subcommand"], "params": {}}
     origins = {}
@@ -433,6 +459,8 @@ def compile_config(entry, body, target=None):
             read_repository_config(entry["files"]["benchmark_config.json"]),
             "standard-repository-startup",
         )
+    elif body.input_policy == "repository":
+        apply(body.template, "platform-standard-template.v1:" + entry["benchmark"])
     for overlay, name in [
         (
             body.template if body.input_policy == "legacy" else {},
@@ -450,9 +478,7 @@ def compile_config(entry, body, target=None):
     apply(standard, "standard-lock")
     validate_config(base)
     blockers = []
-    if entry["startup_missing"] and (
-        body.input_policy == "repository" or not body.template.get("params")
-    ):
+    if body.input_policy == "legacy" and "benchmark_config.json" not in entry["files"] and not body.template.get("params"):
         blockers.append("startup_template_required")
     if body.model_id is None:
         blockers.append("model_mapping_missing")

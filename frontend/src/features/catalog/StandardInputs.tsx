@@ -1,6 +1,7 @@
 import { ResourceMultiSelect } from "../planning/ResourceMultiSelect";
 import { groupSshHosts } from "../planning/sshHosts";
-import type { Resource } from "../evaluation/types";
+import type { Resource, Target as PlanningTarget } from "../evaluation/types";
+import { displayModelName } from "./modelIdentities";
 import "./StandardInputDrawers.css";
 import { AdapterFields } from "./AdapterFields";
 import { useEffect, useRef, useState } from "react";
@@ -9,15 +10,16 @@ import { ManagementDrawer } from "../../shared/ui/ManagementDrawer";
 import { OffsetPagination } from "../../shared/ui/OffsetPagination";
 
 type TagCatalog = { status: string; tags: { name: string; revision: string }[] };
-function useRepositoryTags() {
+export function useRepositoryTags(enabled = true) {
   const [catalog, setCatalog] = useState<TagCatalog>({ status: "loading", tags: [] });
   useEffect(() => {
+    if (!enabled) return;
     const controller = new AbortController();
     apiGet<TagCatalog>("/standard-inputs/tags", controller.signal).then((value) => {
       if (!controller.signal.aborted) setCatalog(value && Array.isArray(value.tags) ? value : { status: "unavailable", tags: [] });
     }).catch(() => { if (!controller.signal.aborted) setCatalog({ status: "unavailable", tags: [] }); });
     return () => controller.abort();
-  }, []);
+  }, [enabled]);
   return catalog;
 }
 function tagLabel(catalog: TagCatalog, revision: string) {
@@ -26,12 +28,12 @@ function tagLabel(catalog: TagCatalog, revision: string) {
 }
 
 
-const missingLabel = (reason: string) => ({
+export const missingLabel = (reason: string) => ({
   model_mapping_missing: "模型映射", target_missing: "模型服务绑定",
   tool_root_missing: "AISBench 源码目录", datasets_dir_missing: "数据集目录",
   task_path_missing: "任务目录或数据集版本", agent_missing: "Agent 参数",
-  startup_template_required: "标准仓缺少 benchmark_config.json，请补齐后同步新版本",
-}[reason] || reason);
+  startup_template_required: "需要与基准匹配的启动模板",
+}[reason] || reason.replace("required_parameter_missing:", "缺少标准参数 · ").replace("environment_conflicts_with_standard:", "运行环境与标准锁定值冲突 · ").replace("standard_lock_conflict:", "标准锁定值冲突 · "));
 
 type StandardBundleView = { repository: string; revision: string; files: Record<string, string> };
 type InputVersion = {
@@ -47,7 +49,7 @@ type InputVersion = {
 type Preview = { bundle: StandardBundleView; sha256: string; entries: InputVersion[] };
 type Compilation = { input_ready: boolean; blocking_reasons: string[]; sha256: string; config: unknown; locked_fields: Record<string, unknown>; field_sources: Record<string, string>; overrides: unknown[]; template_version: string; model_id: string | null };
 type Model = { id: string; model_id: string; name: string };
-type Target = { id: string; model_id: string; remote_model: string; base_url: string };
+type Target = { id: string; model_id: string; service_name?: string; remote_model: string; base_url: string };
 
 function uniqueService(modelId: string, targets: Target[]) {
   const matches = targets.filter(target => target.model_id === modelId);
@@ -60,15 +62,14 @@ type SavedEnvironment = {
   runtime_config?: Record<string, unknown>;
 };
 
-function CompileForm({ entry, onSaved }: { entry: InputVersion; onSaved: () => void }) {
+function CompileForm({ entry, preferredTargetId, onSaved }: { entry: InputVersion; preferredTargetId?: string; onSaved: () => void }) {
   const agentDataset = ["DeepSWE", "AutomationBench"].includes(entry.benchmark);
   const [models, setModels] = useState<Model[]>([]);
   const [targets, setTargets] = useState<Target[]>([]);
   const [modelId, setModelId] = useState("");
   const [targetId, setTargetId] = useState("");
-  const [template, setTemplate] = useState(JSON.stringify({ tool: "ais_bench", subcommand: agentDataset ? "harbor_agent" : "llm_accuracy", params: {} }, null, 2));
+  const [mappingLoading, setMappingLoading] = useState(true);
   const [adjustments, setAdjustments] = useState(JSON.stringify({ tool: "ais_bench", subcommand: agentDataset ? "harbor_agent" : "llm_accuracy", params: {} }, null, 2));
-  const [version, setVersion] = useState("platform.v1");
   function standardPath(key: string) {
     const value = entry.locked_fields?.[`params.${key}`];
     return typeof value === "string" && value.startsWith("/") ? value : "";
@@ -151,10 +152,17 @@ function CompileForm({ entry, onSaved }: { entry: InputVersion; onSaved: () => v
   const [busy, setBusy] = useState(false);
   useEffect(() => {
     const controller = new AbortController();
+    setMappingLoading(true);
     Promise.all([apiGetOptions<Model[]>("/models", controller.signal), apiGetOptions<Target[]>("/target-bindings", controller.signal)])
       .then(([m, t]) => {
         if (controller.signal.aborted) return;
         setModels(m.data); setTargets(t.data);
+        const preferred = t.data.find(service => service.id === preferredTargetId);
+        if (preferred && m.data.some(model => model.id === preferred.model_id)) {
+          setModelId(preferred.model_id);
+          setTargetId(preferred.id);
+          return;
+        }
         const source = entry.source_model.toLowerCase();
         const matches = m.data.filter(model =>
           model.model_id.toLowerCase() === source || model.name?.toLowerCase() === source);
@@ -163,9 +171,10 @@ function CompileForm({ entry, onSaved }: { entry: InputVersion; onSaved: () => v
           setTargetId(uniqueService(matches[0].id, t.data));
         }
       })
-      .catch(() => { if (!controller.signal.aborted) setMessage("模型与服务选项加载失败，请关闭后重试。"); });
+      .catch(() => { if (!controller.signal.aborted) setMessage("模型与服务选项加载失败，请关闭后重试。"); })
+      .finally(() => { if (!controller.signal.aborted) setMappingLoading(false); });
     return () => controller.abort();
-  }, [entry.id, entry.source_model]);
+  }, [entry.id, entry.source_model, preferredTargetId]);
   const changed = () => { setResult(null); setSuggestion(null); setMessage(""); };
   const feedback = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -179,9 +188,7 @@ function CompileForm({ entry, onSaved }: { entry: InputVersion; onSaved: () => v
         adjustments: JSON.parse(adjustments), datasets_dir: datasetsDir || null,
         task_path: taskPath || null, tool_root: effectiveRoot || null, resource_ids: boundIds,
       });
-      setSuggestion({ ...response, changes: { before: JSON.parse(template), after: response.candidate.template } });
-      setTemplate(JSON.stringify(response.candidate.template, null, 2));
-      setVersion(response.candidate.template_version);
+      setSuggestion({ ...response, changes: { version: response.candidate.template_version, template: response.candidate.template } });
       setModelId(response.candidate.model_id || ""); setTargetId(targets.find(t => t.id === response.candidate.target_id)?.id || "");
     } catch (error) { setMessage(error instanceof Error ? error.message : "自动补全失败"); }
     finally { setBusy(false); }
@@ -190,8 +197,8 @@ function CompileForm({ entry, onSaved }: { entry: InputVersion; onSaved: () => v
     setBusy(true); setMessage(""); setResult(null);
     try {
       const snapshot = await apiPost<Compilation>(`/standard-inputs/${entry.id}/compile`, {
-        input_policy: "repository", model_id: modelId || null, target_id: targetId || null, template_version: version,
-        template: JSON.parse(template), adjustments: JSON.parse(adjustments), execution,
+        input_policy: "repository", model_id: modelId || null, target_id: targetId || null,
+        adjustments: JSON.parse(adjustments), execution,
         datasets_dir: datasetsDir || null, task_path: taskPath || null, tool_root: effectiveRoot || null, resource_ids: boundIds,
       });
       setResult(snapshot);
@@ -202,10 +209,10 @@ function CompileForm({ entry, onSaved }: { entry: InputVersion; onSaved: () => v
   return <div className="input-editor">
     <div className="input-editor-body">
       <header className="input-context"><div><strong>{entry.source_model}</strong><small>{entry.benchmark}</small></div>
-        <button disabled={busy} onClick={() => void autocomplete()}>从标准仓读取配置</button></header>
-      {suggestion && <section className="notice stack" aria-label="自动补全预览"><h3>标准仓配置预览，待确认保存</h3><p>来源：{suggestion.template_source}</p>{suggestion.notes.filter(note => !/审批|批准/.test(note)).map(note => <small key={note}>{note}</small>)}<p>{suggestion.preview.input_ready ? "输入字段齐备" : "仍需补全：" + suggestion.preview.blocking_reasons.join("、")}</p><details><summary>补全差异与字段来源</summary><pre className="snapshot">{JSON.stringify({ changes: suggestion.changes, field_sources: suggestion.preview.field_sources, overrides: suggestion.preview.overrides }, null, 2)}</pre></details></section>}
-      <section className="input-fields"><h3>模型映射</h3><label>平台模型<select aria-label="平台模型" value={modelId} onChange={(e) => { setModelId(e.target.value); setTargetId(uniqueService(e.target.value, targets)); changed(); }}><option value="">请选择模型映射</option>{models.map((m) => <option key={m.id} value={m.id}>{m.model_id} · {m.name}</option>)}</select></label>
-      <label>模型服务<select aria-label="模型服务" value={targetId} disabled={busy} onChange={e => {
+        <button disabled={busy || mappingLoading} onClick={() => void autocomplete()}>从标准仓读取配置</button></header>
+      {suggestion && <section className="notice stack" aria-label="自动补全预览"><h3>标准仓配置预览，待确认保存</h3><p>来源：{suggestion.template_source}</p>{suggestion.notes.filter(note => !/审批|批准/.test(note)).map(note => <small key={note}>{note}</small>)}<p>{suggestion.preview.input_ready ? "输入字段齐备" : "仍需补全：" + suggestion.preview.blocking_reasons.map(missingLabel).join("、")}</p><details><summary>补全差异与字段来源</summary><pre className="snapshot">{JSON.stringify({ changes: suggestion.changes, field_sources: suggestion.preview.field_sources, overrides: suggestion.preview.overrides }, null, 2)}</pre></details></section>}
+      <section className="input-fields"><h3>模型映射</h3><label>平台模型<select aria-label="平台模型" value={modelId} disabled={busy || mappingLoading} onChange={(e) => { setModelId(e.target.value); setTargetId(uniqueService(e.target.value, targets)); changed(); }}><option value="">请选择模型映射</option>{models.map((m) => <option key={m.id} value={m.id}>{m.model_id} · {m.name}</option>)}</select></label>
+      <label>模型服务<select aria-label="模型服务" value={targetId} disabled={busy || mappingLoading} onChange={e => {
         const service = targets.find(t => t.id === e.target.value);
         setTargetId(service?.id || "");
         if (service) setModelId(service.model_id);
@@ -218,7 +225,7 @@ function CompileForm({ entry, onSaved }: { entry: InputVersion; onSaved: () => v
           return group.length > 0 && <optgroup key={String(matching)}
             label={matching ? "当前平台模型" : modelId ? "其他平台模型（选择后切换模型）" : "已登记服务"}>
             {group.map(t => <option key={t.id} value={t.id}>
-              {t.remote_model} · {models.find(m => m.id === t.model_id)?.model_id || t.model_id} · {t.base_url}
+              {t.service_name && t.service_name !== t.remote_model && `${t.service_name} · `}{t.remote_model} · {models.find(m => m.id === t.model_id)?.model_id || t.model_id} · {t.base_url}
             </option>)}
           </optgroup>;
         })}
@@ -249,14 +256,12 @@ function CompileForm({ entry, onSaved }: { entry: InputVersion; onSaved: () => v
         {pathIssue && <p role="status">{pathIssue}</p>}
       </section>}
       </section>
-      {entry.startup_missing && <p className="notice">此版本缺少 benchmark_config.json。可先保存快照，补齐标准仓启动配置并同步新版本后再校验。</p>}
+      {entry.startup_missing && <p className="notice">该标准仅提供锁定参数，平台会自动选择与此基准匹配的启动模板。</p>}
       <details className="input-advanced">
-        <summary>高级兼容参数（历史接口）</summary>
+        <summary>高级参数调整</summary>
         <div className="input-advanced-fields">
-          <label>启动模板版本<input aria-label="启动模板版本" value={version} onChange={e => { setVersion(e.target.value); changed(); }} /></label>
-          <label>启动模板 JSON<textarea aria-label="启动模板 JSON" spellCheck={false} rows={6} value={template} onChange={e => { setTemplate(e.target.value); changed(); }} /></label>
           <label>允许调整的参数 JSON<textarea aria-label="允许调整的参数 JSON" spellCheck={false} rows={6} value={adjustments} onChange={e => { setAdjustments(e.target.value); changed(); }} /></label>
-          <small>两个 JSON 均使用 tool/subcommand/params 结构。标准锁定参数优先。请勿填写环境、端点或命令行绕过参数。修改模板内容时请使用新版本。</small>
+          <small>按需调整未锁定的工具参数。模型服务与执行环境由上方选项提供。</small>
         </div>
       </details>
       <div ref={feedback} className="input-feedback" aria-live="polite">
@@ -266,11 +271,11 @@ function CompileForm({ entry, onSaved }: { entry: InputVersion; onSaved: () => v
     </div>
     <footer><small role="status">{result
       ? result.input_ready ? "输入快照已保存。请在控制台选择对应的模型服务和数据集。" : "输入快照已保存。请补全上方缺失项后再次保存，才能在控制台选择。"
-      : pathIssue || "输入齐备的快照可在控制台选择。"}</small><button className="primary" disabled={busy || !!pathIssue} onClick={() => void compile()}>{busy ? "校验中…" : "校验并保存输入快照"}</button></footer>
+      : pathIssue || "输入齐备的快照可在控制台选择。"}</small><button className="primary" disabled={busy || mappingLoading || !!pathIssue} onClick={() => void compile()}>{busy ? "校验中…" : "校验并保存输入快照"}</button></footer>
   </div>;
 }
 
-function InputDetail({ entry, revision, onSaved }: { entry: InputVersion; revision: number; onSaved: () => void }) {
+function InputDetail({ entry, revision, preferredTargetId, onSaved }: { entry: InputVersion; revision: number; preferredTargetId?: string; onSaved: () => void }) {
   const tags = useRepositoryTags();
   const [detail, setDetail] = useState(entry);
   const [message, setMessage] = useState("");
@@ -283,7 +288,7 @@ function InputDetail({ entry, revision, onSaved }: { entry: InputVersion; revisi
   const config = detail.files?.["standard_config.json"] ? JSON.parse(detail.files?.["standard_config.json"].raw) : {};
   return <div className="stack standard-detail input-detail">
     <header className="input-context"><div><strong>{detail.source_model}</strong><small>版本 · {tagLabel(tags, detail.revision)}</small></div>
-    <ManagementDrawer title="补全启动参数与模型映射"><CompileForm entry={detail} onSaved={onSaved} /></ManagementDrawer></header>
+    <ManagementDrawer title="补全启动参数与模型映射"><CompileForm entry={detail} preferredTargetId={preferredTargetId} onSaved={onSaved} /></ManagementDrawer></header>
     <section className="input-parameters"><div className="spread"><h3>{detail.benchmark}</h3><small>标准参数 · 只读</small></div><AdapterFields value={config} readonly /></section>
     <details><summary>来源与校验信息</summary><p>提交：{detail.revision}</p><p>内容 SHA-256：{detail.sha256}</p><p>平台映射：{detail.mapping?.dataset || "未提供映射"} / {detail.mapping?.variant || "—"}</p></details>
     {Object.entries(detail.files || {}).map(([name, file]) => <details key={name}><summary>{name}{name === "baseline.json" ? "（来源附件，未设为正式基线）" : ""}</summary><a href={`https://github.com/SJTUyh/AutoEval-Standard/blob/${detail.revision}/${file.path}`} target="_blank" rel="noreferrer">查看来源文件</a><small>SHA-256：{file.sha256}</small><pre className="snapshot">{file.raw}</pre></details>)}
@@ -299,7 +304,7 @@ function PreviewRow({ entry }: { entry: InputVersion }) {
     <tr>
       <td>{entry.source_model}</td>
       <td>{entry.benchmark}</td>
-      <td>{entry.startup_missing ? "待补全启动配置" : "包含启动配置"}</td>
+      <td>{entry.startup_missing ? "使用平台启动模板" : "包含启动配置"}</td>
       <td>{entry.changed_files?.join("、") || "无"}</td>
       <td>{entry.removed_files?.join("、") || "无"}</td>
       <td><button type="button" className="link" aria-expanded={expanded}
@@ -315,14 +320,36 @@ function PreviewRow({ entry }: { entry: InputVersion }) {
   </>;
 }
 
-export function StandardInputs() {
+function standardModelFilter(target: PlanningTarget | undefined, models: string[]) {
+  if (!target) return "";
+  const names = [target.model_key, target.model_name, target.remote_model].filter((name): name is string => Boolean(name));
+  for (const name of names) {
+    const canonical = displayModelName(name);
+    for (const candidate of [canonical, canonical.split("/").pop()!, name]) {
+      const match = models.find(model => model.toLowerCase() === candidate.toLowerCase());
+      if (match) return match;
+    }
+  }
+  return displayModelName(names[0] || "").split("/").pop() || "";
+}
+
+const selectedDatasets = ":selected";
+
+export function StandardInputs({ target, datasets = [] }: { target?: PlanningTarget; datasets?: string[] }) {
   const tags = useRepositoryTags();
   const [rows, setRows] = useState<InputVersion[]>([]);
   const [revision, setRevision] = useState(0);
   const [versionFilter, setVersionFilter] = useState("latest");
-  const [modelFilter, setModelFilter] = useState("");
-  const [datasetFilter, setDatasetFilter] = useState("");
-  const [options, setOptions] = useState<{ revisions: string[]; models: string[]; datasets: string[] }>({ revisions: [], models: [], datasets: [] });
+  const [modelChoice, setModelChoice] = useState<string | null>(null);
+  const [benchmarks] = useState(() => datasets.map(d => d === "GPQA" ? "GPQA_Diamond" : d));
+  const [datasetFilter, setDatasetFilter] = useState(benchmarks.length > 1 ? selectedDatasets : benchmarks[0] || "");
+  const [options, setOptions] = useState<{ latest_revision?: string; revisions: string[]; models: string[]; datasets: string[] }>({ revisions: [], models: [], datasets: [] });
+  const consoleModel = standardModelFilter(target, options.models);
+  const modelFilter = modelChoice ?? consoleModel;
+  const modelOptions = [...new Set([...options.models, ...(modelFilter ? [modelFilter] : [])])];
+  const datasetOptions = [...new Set([...options.datasets, ...benchmarks])];
+  const latestRevision = options.latest_revision;
+  const latestLabel = latestRevision && (tags.tags.find(tag => tag.revision === latestRevision)?.name || latestRevision.slice(0, 12));
   useEffect(() => {
     const controller = new AbortController();
     apiGet<typeof options>("/standard-inputs/filters", controller.signal).then(setOptions).catch(() => {});
@@ -338,9 +365,12 @@ export function StandardInputs() {
 
   useEffect(() => {
     const controller = new AbortController();
-    apiGetPage<InputVersion[]>(`/standard-inputs?${new URLSearchParams({ offset: String(offset), limit: "20", revision: versionFilter, source_model: modelFilter, dataset: datasetFilter })}`, controller.signal).then((page) => { if (!controller.signal.aborted) { setRows(page.data); setNext(page.next_offset); } }).catch(() => { if (!controller.signal.aborted) setMessage("标准输入读取失败，请检查数据库迁移后刷新。"); });
+    const params = new URLSearchParams({ offset: String(offset), limit: "20", revision: versionFilter, source_model: modelFilter });
+    const selected = datasetFilter === selectedDatasets ? benchmarks : [datasetFilter];
+    selected.filter(Boolean).forEach(dataset => params.append("dataset", dataset));
+    apiGetPage<InputVersion[]>(`/standard-inputs?${params}`, controller.signal).then((page) => { if (!controller.signal.aborted) { setRows(page.data); setNext(page.next_offset); } }).catch(() => { if (!controller.signal.aborted) setMessage("标准输入读取失败，请检查数据库迁移后刷新。"); });
     return () => controller.abort();
-  }, [offset, revision, versionFilter, modelFilter, datasetFilter]);
+  }, [offset, revision, versionFilter, modelFilter, datasetFilter, benchmarks]);
   const perform = async (fn: () => Promise<void>) => { if (busy) return; setBusy(true); setMessage(""); try { await fn(); } catch (error) { setMessage(error instanceof Error ? error.message : "请求失败"); } finally { setBusy(false); } };
   return <section className="configuration-management stack"><div className="spread"><h3>标准仓输入</h3><button disabled={busy} onClick={() => setRevision((v) => v + 1)}>刷新输入版本</button></div><p className="muted">同步标准与来源附件，保留不可变版本；导入后可校验输入并绑定模型服务，执行环境在控制台发起测评时检查。</p>
     <div className="inline"><label>分支、Tag 或提交<input aria-label="标准仓分支或提交" value={ref} onChange={(e) => { setRef(e.target.value); setPreview(null); }} /></label><button disabled={busy} onClick={() => void perform(async () => { setPreview(null); setPreview(await apiPost<Preview>("/standard-inputs/sync-preview", { ref })); })}>同步预览</button><label>离线输入包<input className="standard-package-upload" aria-label="选择离线输入包" type="file" accept=".json,application/json" disabled={busy} onChange={(e) => { const file = e.target.files?.[0]; if (!file) return; setPreview(null); void perform(async () => { if (file.size > 3_000_000) throw Error("输入包不能超过 3 MB"); setPreview(await apiPost<Preview>("/standard-inputs/preview", JSON.parse(await file.text()))); }); e.target.value = ""; }} /></label></div>
@@ -374,10 +404,10 @@ export function StandardInputs() {
       })}>确认登记输入版本</button></footer>
     </section>}
     <div className="inline" aria-label="标准输入筛选">
-      <label>版本<select aria-label="筛选标准版本" value={versionFilter} onChange={e => { setVersionFilter(e.target.value); setOffset(0); }}><option value="latest">最新导入版本</option><option value="all">全部版本</option>{options.revisions.filter(r => tags.tags.some(tag => tag.revision === r)).map(r => <option key={r} value={r}>{tagLabel(tags, r)} · {r.slice(0, 12)}</option>)}</select></label>
-      <label>模型<select aria-label="筛选标准模型" value={modelFilter} onChange={e => { setModelFilter(e.target.value); setOffset(0); }}><option value="">全部模型</option>{options.models.map(m => <option key={m} value={m}>{m}</option>)}</select></label>
-      <label>数据集<select aria-label="筛选标准数据集" value={datasetFilter} onChange={e => { setDatasetFilter(e.target.value); setOffset(0); }}><option value="">全部数据集</option>{options.datasets.map(d => <option key={d} value={d}>{d}</option>)}</select></label>
+      <label>版本<select aria-label="筛选标准版本" value={versionFilter} onChange={e => { setVersionFilter(e.target.value); setOffset(0); }}><option value="latest">最新导入版本{latestLabel && ` · ${latestLabel}`}</option><option value="all">全部版本</option>{options.revisions.filter(r => tags.tags.some(tag => tag.revision === r)).map(r => <option key={r} value={r}>{tagLabel(tags, r)} · {r.slice(0, 12)}</option>)}</select></label>
+      <label>模型<select aria-label="筛选标准模型" value={modelFilter} onChange={e => { setModelChoice(e.target.value); setOffset(0); }}><option value="">全部模型</option>{modelOptions.map(m => <option key={m} value={m}>{m}</option>)}</select></label>
+      <label>数据集<select aria-label="筛选标准数据集" value={datasetFilter} onChange={e => { setDatasetFilter(e.target.value); setOffset(0); }}><option value="">全部数据集</option>{benchmarks.length > 1 && <option value={selectedDatasets}>已选数据集 · {benchmarks.join("、")}</option>}{datasetOptions.map(d => <option key={d} value={d}>{d}</option>)}</select></label>
     </div>
-    <div className="table-wrap"><table><thead><tr><th>来源模型</th><th>基准 / 变体</th><th>版本 / 提交</th><th>状态</th><th>操作</th></tr></thead><tbody>{rows.map((row) => <tr key={row.id}><td>{row.source_model}</td><td>{row.benchmark}<small>平台内部映射：{row.mapping?.dataset || "未提供映射"} / {row.mapping?.variant || "—"}</small></td><td title={row.revision}>{tagLabel(tags, row.revision)}<small>{row.revision.slice(0, 12)}</small></td><td>{row.standard_config_status === "complete" ? "标准配置齐备" : "标准仓缺少启动配置"}<small>服务：{row.service_status === "bound" ? "已绑定" : "未绑定"}</small><small>{row.latest_compilation ? row.latest_compilation.input_ready ? "最近快照：输入齐备" : "最近快照：待补全" : "尚未保存快照"}</small></td><td><ManagementDrawer title="查看输入详情"><InputDetail entry={row} revision={revision} onSaved={() => setRevision(v => v + 1)} /></ManagementDrawer></td></tr>)}</tbody></table></div>{!rows.length && <p className="empty">暂无标准仓输入版本</p>}<OffsetPagination label="标准输入" offset={offset} nextOffset={next} onChange={setOffset} disabled={busy} />
+    <div className="table-wrap"><table><thead><tr><th>来源模型</th><th>基准 / 变体</th><th>版本 / 提交</th><th>状态</th><th>操作</th></tr></thead><tbody>{rows.map((row) => <tr key={row.id}><td>{row.source_model}</td><td>{row.benchmark}<small>平台内部映射：{row.mapping?.dataset || "未提供映射"} / {row.mapping?.variant || "—"}</small></td><td title={row.revision}>{tagLabel(tags, row.revision)}<small>{row.revision.slice(0, 12)}</small></td><td>{row.standard_config_status === "complete" ? "标准配置齐备" : row.startup_missing ? "使用平台启动模板" : "待核对标准配置"}<small>服务：{row.service_status === "bound" ? "已绑定" : "未绑定"}</small><small>{row.latest_compilation ? row.latest_compilation.input_ready ? "最近快照：输入齐备" : "最近快照：待补全" : "尚未保存快照"}</small></td><td><ManagementDrawer title="查看输入详情"><InputDetail entry={row} revision={revision} preferredTargetId={row.source_model === consoleModel ? target?.id : undefined} onSaved={() => setRevision(v => v + 1)} /></ManagementDrawer></td></tr>)}</tbody></table></div>{!rows.length && <p className="empty">暂无标准仓输入版本</p>}<OffsetPagination label="标准输入" offset={offset} nextOffset={next} onChange={setOffset} disabled={busy} />
   </section>;
 }

@@ -2489,7 +2489,7 @@ a.login-button:hover { border-color: var(--accent-border); background: var(--acc
 .user-actions button:disabled { opacity: 0.5; cursor: not-allowed; }
 .user-actions button:hover:not(:disabled) { border-color: var(--primary); color: var(--primary); }
 .user-actions .user-action-danger:hover:not(:disabled) { border-color: #a63a2e; color: #a63a2e; background: #fff4f3; }
-.user-table td select { max-width: 110px; padding: 5px 8px; border-radius: 6px; border: 1px solid var(--border); background: #fff; color: inherit; font-size: 12px; }
+.user-table td select { width: 9.5em; white-space: nowrap; padding: 5px 8px; border-radius: 6px; border: 1px solid var(--border); background: #fff; color: inherit; font-size: 12px; }
 .admin-muted { color: var(--muted); }
 .admin-config { gap: 16px; }
 .admin-toggle { display: flex; gap: 10px; align-items: flex-start; padding: 10px 0; cursor: pointer; }

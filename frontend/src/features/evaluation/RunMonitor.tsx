@@ -1,9 +1,22 @@
 import { ManagementDrawer } from "../../shared/ui/ManagementDrawer";
 import { useEffect, useState, type ReactNode } from "react";
 import { apiGet, apiGetPage } from "../../shared/api";
+import { TableWrap } from "../../shared/ui/TableWrap";
 import { formatDuration } from "../../shared/format";
 import { datasetSampleProgress, sampleCounts } from "./logic";
 import type { DatasetResult } from "./types";
+
+type OnlineBadcase = {
+  enabled?: boolean;
+  hits?: number | null;
+  aborted?: number | null;
+  max_out_len_hits?: number | null;
+  wasted_chars?: number | null;
+  wasted_ms?: number | null;
+  wasted_ms_samples?: number | null;
+  details?: Record<string, unknown>[] | null;
+  collection_error?: string;
+};
 
 type Monitor = {
   datasets?: (Monitor & { dataset?: string })[];
@@ -27,6 +40,7 @@ type Monitor = {
   diagnostics?: string[];
   log_available?: boolean;
   job_dir_available?: boolean;
+  online_badcase?: OnlineBadcase | null;
   log?: { endpoint: string; sha256: string } | null;
 };
 type Snapshot = { id: string; kind: string; sha256: string; created_at: string; dataset?: string | null; summary?: string; summary_status?: string };
@@ -59,6 +73,81 @@ const stamp = (value?: number | string | null) => {
   return Number.isNaN(date.getTime()) ? "—" : date.toLocaleString("zh-CN");
 };
 
+const count = (value?: number | null) => (typeof value === "number" ? value : "—");
+const cell = (value: unknown) =>
+  value === null || value === undefined || value === "" ? "—" : String(value);
+const REASON_LABEL: Record<string, string> = {
+  short_cycle: "短周期复读",
+  long_segment: "长片段复读",
+};
+
+/** Missing durations read as "未采集"; partial coverage states how many hits reported it. */
+function durationText(value?: number | null, samples?: number | null, hits?: number | null) {
+  if (typeof value !== "number") return "未采集";
+  const coverage = typeof samples === "number" && typeof hits === "number" && samples < hits
+    ? `（${samples}/${hits} 个样本有耗时）` : "";
+  return `${value} ms${coverage}`;
+}
+
+function OnlineBadcaseLine({ value }: { value?: OnlineBadcase | null }) {
+  if (!value?.enabled) return null;
+  return (
+    <small className="muted" data-testid="online-badcase-line">
+      在线 badcase：命中 {count(value.hits)} · 已中止 {count(value.aborted)} · 触顶{" "}
+      {count(value.max_out_len_hits)} · 浪费 {count(value.wasted_chars)} 字 /{" "}
+      {durationText(value.wasted_ms, value.wasted_ms_samples, value.hits)}（来自原生预测记录）
+    </small>
+  );
+}
+
+function OnlineBadcasePanel({ value }: { value?: OnlineBadcase | null }) {
+  if (!value?.enabled) return null;
+  const details = Array.isArray(value.details) ? value.details.slice(0, 20) : [];
+  return (
+    <section className="card stack" aria-label="在线 badcase 检测" data-testid="online-badcase-panel">
+      <h4>在线 badcase 检测</h4>
+      <dl className="detail-properties">
+        <div><dt>命中样本</dt><dd>{count(value.hits)}</dd></div>
+        <div><dt>流式中止</dt><dd>{count(value.aborted)}</dd></div>
+        <div><dt>输出触顶</dt><dd>{count(value.max_out_len_hits)}</dd></div>
+        <div><dt>浪费字符</dt><dd>{count(value.wasted_chars)}</dd></div>
+        <div><dt>浪费耗时</dt><dd>{durationText(value.wasted_ms, value.wasted_ms_samples, value.hits)}</dd></div>
+      </dl>
+      {value.collection_error && (
+        <p className="notice">检测采集暂不可用；不影响测评执行与评分。</p>
+      )}
+      {details.length > 0 ? (
+        <TableWrap>
+          <table>
+            <thead>
+              <tr><th>样本</th><th>原因</th><th>命中位置</th><th>总字符</th><th>浪费耗时</th><th>处理</th></tr>
+            </thead>
+            <tbody>
+              {details.map((row, index) => (
+                <tr key={String(row.case_id ?? index)}>
+                  <td>
+                    {cell(row.case_id)}
+                    {row.native_case_id !== undefined && row.native_case_id !== row.case_id &&
+                      <small className="muted">（工具序号 {cell(row.native_case_id)}）</small>}
+                  </td>
+                  <td>{REASON_LABEL[String(row.reason)] || cell(row.reason)}</td>
+                  <td>{cell(row.detected_at_chars)}</td>
+                  <td>{cell(row.total_chars)}</td>
+                  <td>{cell(row.wasted_ms)}</td>
+                  <td>{row.aborted ? "已中止" : row.max_out_len_hit ? "输出触顶" : "仅打标"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </TableWrap>
+      ) : (
+        <p className="muted">暂无命中样本。</p>
+      )}
+      <p className="muted">明细来自原生预测记录，按冻结清单样本去重；仅打标不中断生成，不改变评分口径。</p>
+    </section>
+  );
+}
+
 function MonitorProgress({ value, saved, error, terminal }: {
   value: Monitor | null; saved?: ReturnType<typeof datasetSampleProgress>; error: boolean; terminal: boolean;
 }) {
@@ -86,6 +175,7 @@ function MonitorProgress({ value, saved, error, terminal }: {
         <i style={known ? { width: `${percent}%` } : undefined} />
       </div>
     )}
+    <OnlineBadcaseLine value={value?.online_badcase} />
   </div>;
 }
 
@@ -291,6 +381,7 @@ export function MonitorSnapshots({ runId, terminal, results = [] }: { runId: str
     {error || value?.stale ? <p className="notice" role="status">{error || "监控数据更新延迟，保留上次观测。"}</p>
       : !collected && <p role="status">{loading ? "正在读取工具监控…" : "本次运行未采集工具监控。"}</p>}
     {collected && !datasets.length && <ToolObservation value={value} />}
+    {collected && !datasets.length && <OnlineBadcasePanel value={value?.online_badcase} />}
     {[...new Set([...results.map(row => row.dataset), ...datasets.map(group => group.name)])].map(name => {
       const result = results.find(row => row.dataset === name);
       const env = result?.execution_environment;
@@ -310,6 +401,7 @@ export function MonitorSnapshots({ runId, terminal, results = [] }: { runId: str
           <ToolObservation value={record} />
           {record.finish_count != null && <p>观测样本 {record.finish_count} / {record.total_count ?? "—"}{record.stale && "（已过期）"}</p>}
         </div>)}
+        <OnlineBadcasePanel value={group?.latest?.online_badcase ?? (datasets.length ? null : value?.online_badcase)} />
       </section>;
     })}
     <h3>监控快照</h3>

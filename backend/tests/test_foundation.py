@@ -10,7 +10,7 @@ from autoeval.infrastructure.models import Base
 
 
 def test_live_and_honest_capabilities():
-    with TestClient(create_app(Settings(environment="test"))) as client:
+    with TestClient(create_app(Settings(environment="test", auth_mode="local"))) as client:
         assert client.get("/health/live").json() == {"status": "alive"}
         response = client.get("/api/autoeval/v1/system/capabilities")
         assert response.status_code == 200

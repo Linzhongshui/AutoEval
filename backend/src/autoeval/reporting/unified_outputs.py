@@ -36,14 +36,14 @@ def read_raw_output(settings, artifact):
         client.close()
 
 
-def finite(value, name, integer=False):
+def finite(value, name, integer=False, *, signed=False):
     if value is None:
         return None
     if (
         isinstance(value, bool)
         or not isinstance(value, (int, float))
         or not math.isfinite(value)
-        or value < 0
+        or (value < 0 and not signed)
         or (integer and not isinstance(value, int))
     ):
         raise ValueError("Invalid numeric field: " + name)
@@ -98,9 +98,11 @@ def parse_output(
         or body["case_count"] != len(cases)
     ):
         raise ValueError("Case count mismatch")
+    harbor = body["subcommand"] == "harbor_agent"
     normalized, identities = [], set()
     invalid_attempts = 0
-    for case in cases:
+    for index, case in enumerate(cases):
+        path = f"cases[{index}]"
         if not isinstance(case, dict):
             raise ValueError("Invalid case")  # noqa: TRY004 -- contract validation
         dataset, sample = case.get("dataset") or default_dataset, case.get("case_id")
@@ -114,7 +116,7 @@ def parse_output(
             or type(attempt) is not int
             or attempt < 1
         ):
-            raise ValueError("Case identity does not match frozen manifest")
+            raise ValueError(f"Case identity does not match frozen manifest at {path}")
         identity = (dataset, sample, attempt)
         if identity in identities:
             raise ValueError("Duplicate case attempt")
@@ -123,10 +125,14 @@ def parse_output(
         if status not in {"success", "failed", "other"}:
             raise ValueError("Unknown case status")
         issues = []
-        score = finite(case.get("score"), "score")
+        raw_score = finite(case.get("score"), f"{path}.score", signed=harbor)
+        penalty = raw_score is not None and raw_score < 0
+        score = 0.0 if penalty else raw_score
+        if penalty:
+            issues.append("negative_reward")
         if (
             dataset == "DeepSWE"
-            and body["subcommand"] == "harbor_agent"
+            and harbor
             and not legacy_deepswe_scores
             and deepswe_apply_failed(case)
         ):
@@ -135,7 +141,7 @@ def parse_output(
             status, score = "failed", None
         start = timestamp(case.get("started_at"), issues, "started_at")
         end = timestamp(case.get("finished_at"), issues, "finished_at")
-        duration = finite(case.get("duration_sec"), "duration_sec")
+        duration = finite(case.get("duration_sec"), f"{path}.duration_sec")
         if start and end:
             if end < start:
                 issues.append("reversed_tool_time")
@@ -148,11 +154,12 @@ def parse_output(
                 "attempt_no": attempt,
                 "status": status,
                 "score": score,
+                **({"score_raw": raw_score} if penalty else {}),
                 "tool_started_at": case.get("started_at"),
                 "tool_finished_at": case.get("finished_at"),
                 "duration_sec": duration,
-                "input_tokens": finite(case.get("input_tokens"), "input_tokens", True),
-                "output_tokens": finite(case.get("output_tokens"), "output_tokens", True),
+                "input_tokens": finite(case.get("input_tokens"), f"{path}.input_tokens", True),
+                "output_tokens": finite(case.get("output_tokens"), f"{path}.output_tokens", True),
                 "statistics_source": "autoeval-adaptor.unified.v1",
                 "diagnostics": issues,
                 **({"error_code": DEEPSWE_APPLY_FAILED} if DEEPSWE_APPLY_FAILED in issues else {}),
@@ -197,7 +204,7 @@ def parse_output(
             if any(c["output_tokens"] is not None for c in normalized)
             else None,
         },
-        "upstream_total_score": finite(body.get("total_score"), "total_score"),
+        "upstream_total_score": finite(body.get("total_score"), "total_score", signed=harbor),
         "score_source": body.get("score_source"),
         "metric_conversion": "not_verified",
         "gate_status": "not_applicable",

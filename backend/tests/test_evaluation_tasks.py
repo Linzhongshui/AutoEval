@@ -203,6 +203,71 @@ async def test_final_form_concurrency_cannot_override_scoring_lock(monkeypatch):
     assert compiled["config"]["params"]["batch_size"] == 1
 
 
+async def check_unresolved_recovery(sessions, settings, client, run_id, remote, container_id, *, cancelled):
+    from contextlib import nullcontext
+    from unittest.mock import AsyncMock, Mock
+
+    from autoeval.evaluation import orchestration
+    from autoeval.evaluation.models import CapacityLease
+    from autoeval.evaluation.resource_allocation import acquire
+    from autoeval.planning.planning_transport import IsolatedPlanningContainer
+
+    remote.ensure.side_effect = None
+    remote.submit.reset_mock()
+    remote.submit.side_effect = OSError("lost submit reply")
+    polls = 0
+
+    def stop_after_submit():
+        nonlocal polls
+        polls += 1
+        if polls == 2:
+            raise asyncio.CancelledError
+
+    with pytest.raises(asyncio.CancelledError):
+        await orchestration.execute(sessions, settings, run_id, stop_after_submit)
+    next_owner = uuid.uuid4()
+    async with sessions() as session:
+        child = await session.scalar(select(DatasetExecution).where(DatasetExecution.run_id == run_id))
+        lease_query = select(CapacityLease).where(CapacityLease.owner_id == child.id)
+        lease = await session.scalar(lease_query)
+        assert child.state == "unresolved" and not lease.released
+        # The waiting request needs all the network slots on the same node.
+        frozen = await session.scalar(select(RunSnapshot).where(RunSnapshot.run_id == run_id))
+        resource = frozen.canonical_body["resource"]
+        demand = {**lease.demand, "networks": resource["network_available"]}
+        assert not await acquire(session, next_owner, resource, demand)
+
+    if cancelled:
+        response = await client.post(f"/api/autoeval/v1/evaluation-tasks/{run_id}/cancel")
+        assert response.status_code == 202
+        absent = object.__new__(IsolatedPlanningContainer)
+        absent.name = "autoeval-task-" + str(child.id)
+        absent.expected_container_id = container_id
+        absent.control = SimpleNamespace(
+            connect=nullcontext, command=Mock(side_effect=[OSError("SSH offline"), b"", b""])
+        )
+        remote.cancel = absent.cancel
+    else:
+        remote.status = AsyncMock(
+            side_effect=[SimpleNamespace(state="unknown"), SimpleNamespace(state="cleaned")]
+        )
+    remote.remove.reset_mock()
+    async with asyncio.timeout(8):
+        await orchestration.execute(sessions, settings, run_id)
+    remote.submit.assert_awaited_once()
+    remote.remove.assert_awaited_once()
+    expected_state = "cancelled" if cancelled else "failed"
+    async with sessions() as session:
+        assert (await session.get(EvaluationRun, run_id)).state == expected_state
+        terminal = await session.get(DatasetExecution, child.id)
+        assert terminal.state == expected_state
+        assert terminal.summary["reason"] == (
+            "recorded_container_missing" if cancelled else "remote_job_already_cleaned"
+        )
+        assert (await session.scalar(lease_query)).released
+        assert await acquire(session, next_owner, resource, demand)
+
+
 @pytest.mark.skipif(
     not os.getenv("AE_INFRA_TEST"), reason="Explicit PostgreSQL acceptance required"
 )
@@ -758,6 +823,14 @@ async def test_unified_tasks_isolated_postgres(monkeypatch):
                     assert run.state == child.state == "cancelled"
                     assert environment.container_id == container_id
                     assert environment.state == "cleaned" and lease.released
+
+                for cancelled in (True, False):
+                    accepted = await send(f"r13-unresolved-recovery-{cancelled}", harbor)
+                    assert accepted.status_code == 202
+                    await check_unresolved_recovery(
+                        app.state.sessions, settings, c, uuid.UUID(accepted.json()["data"]["run_id"]),
+                        remote, container_id, cancelled=cancelled,
+                    )
 
                 mixed = submission(("AutomationBench", "DeepSWE"))
                 mixed.update(target_id=target_id, resource_id=resource_id)

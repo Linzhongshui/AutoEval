@@ -1,4 +1,5 @@
-import { datasetPriority, displayModelName, mergeReferenceGroups } from "./referenceGroups";
+import { datasetPriority, mergeReferenceGroups } from "./referenceGroups";
+import { displayModelName } from "../catalog/modelIdentities";
 import { formatScore } from "../../shared/format";
 import { ModelServices } from "../resources/ModelServices";
 import { datasetIdentity } from "../catalog/datasetIdentities";

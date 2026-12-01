@@ -21,6 +21,22 @@ FastAPI 提供接口，Temporal 执行工作流与活动，PostgreSQL 保存业�
 
 配置示例中的 S3 9000 端口不代表持久化保证。真实证据使用[恢复指南](../docs/development-recovery.md)中的持久化配置；Moto 仅用于协议测试，不保存正式历史产物。
 
+### 生产 OAuth 与诊断接口
+
+设置 `AE_ENVIRONMENT=production` 和 `AE_AUTH_MODE=oauth`，并配置 GitHub 或 GitCode 应用凭据。
+通过同一个公开主机名提供前端和 OAuth 回调，例如将
+`AE_FRONTEND_ORIGIN` 与 `AE_OAUTH_REDIRECT_BASE` 都设为 `https://eval.example.com`，
+并将该主机的 `/api/autoeval/` 代理到后端。两者均需 HTTPS，可以使用不同端口。
+在 OAuth 提供方登记完整的回调路径 `/api/autoeval/v1/auth/callback/{provider}`。
+
+首次启动前完成数据库迁移，将已配置提供方中尚未在平台建号的
+`provider:provider_uid` 写入 `AE_SUPERADMIN_ACCOUNTS`。已有可登录的有效超管时可以移除白名单。
+生产环境关闭整组 `/api/autoeval/v1/diagnostics/runs` 接口，开发和测试环境保留诊断任务。
+
+身份和权限数据库专项使用 `AE_INFRA_TEST=1` 和 `AE_INFRA_DATABASE_URL`。
+先将 `AE_DATABASE_URL` 指向同一隔离 PostgreSQL 并在 `backend/` 执行
+`uv run alembic upgrade head`。报告证据专项还需可写的测试用 S3 桶。
+
 ## 安装、迁移与 API
 
 以下命令在 `backend/` 执行：

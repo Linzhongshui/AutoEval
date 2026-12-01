@@ -76,20 +76,20 @@ def normalize_result_identities(result, dataset, config, samples):
     if not isinstance(value.get("cases"), list):
         raise ValueError("Invalid result cases")  # noqa: TRY004 - result validation contract
     recovered_score = False
-    for case in value["cases"]:
+    for index, case in enumerate(value["cases"]):
         if not isinstance(case, dict):
             raise ValueError("Invalid result case")  # noqa: TRY004 - result validation contract
         reported = case.get("dataset")
         # Harbor's per-trial contract omits dataset; the child input fixes it.
         if reported is not None and reported not in allowed:
-            raise ValueError("Unexpected result dataset")
+            raise ValueError(f"Unexpected result dataset at cases[{index}].dataset")
         identifier = case.get("case_id")
         if not isinstance(identifier, str):
-            raise ValueError("Invalid result sample")  # noqa: TRY004 - result validation contract
+            raise ValueError(f"Invalid result sample at cases[{index}].case_id")  # noqa: TRY004
         if identifier in aliases:
             case["case_id"] = aliases[identifier]
         elif identifier not in sample_ids:
-            raise ValueError("Unexpected result sample")
+            raise ValueError(f"Unexpected result sample at cases[{index}].case_id")
         case["dataset"] = dataset
         if dataset == "AutomationBench" and case.get("status") == "success":
             missing_score = case.get("score") is None

@@ -146,7 +146,7 @@ def fetch_remote(settings, frozen, run_id):
     env = frozen["fixture_environment"]
     connection = SSHConnection(
         **env["ssh"],
-        credential=FileSecretStore(settings.secret_store_path).get(env["credential_ref"]),
+        credential=FileSecretStore(settings.secret_store_path).model_key(env["credential_ref"]),
     )
     control = SSHExecutor(connection)
     staging = f"{control.root}/jobs/{uuid.UUID(run_id)}"

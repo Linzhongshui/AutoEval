@@ -273,7 +273,7 @@ async def enqueue_analysis(
         str(target.id) == evaluated["target_id"]
         or target.model_version_id == evaluated_target.model_version_id
         or target.remote_model == evaluated["remote_model"]
-        or target.credential_ref == evaluated_target.credential_ref
+        or (target.credential_ref and target.credential_ref == evaluated_target.credential_ref)
         or str(resource.id) == evaluated["resource_id"]
         or (
             evaluated.get("resource_kind") == "docker_local"

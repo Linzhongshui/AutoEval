@@ -152,7 +152,7 @@ def child(folder):
                     credential = json.loads((private_dir(folder) / "credential.json").read_text())[
                         "value"
                     ]
-                    if not credential:
+                    if not isinstance(credential, str):
                         raise ValueError("Credential unavailable for result validation")
                     output = folder / "output"
                     captured = {}

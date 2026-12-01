@@ -194,7 +194,9 @@ def test_configure_service_by_source(browser_page, kind):
         "https://model.example.invalid/v1"
     )
     drawer.get_by_label("部署的模型名" if kind == "local" else "厂商模型 ID").fill("test-deployment")
-    drawer.get_by_label("本地服务访问密钥" if kind == "local" else "厂商 API Key").fill("fixture")
+    if kind == "official":
+        expect(drawer.get_by_role("button", name="保存服务绑定")).to_be_disabled()
+        drawer.get_by_label("厂商 API Key").fill("fixture")
     drawer.get_by_role("button", name="保存服务绑定").click()
     expect(drawer.get_by_text("服务绑定已保存，尚未检测。")).to_be_visible()
     drawer.get_by_role("button", name="关闭新增服务").click()
@@ -203,7 +205,7 @@ def test_configure_service_by_source(browser_page, kind):
     expect(manager.get_by_role("cell", name=labels[kind])).to_be_visible()
     manager.get_by_label("服务来源").select_option("official" if kind == "local" else "local")
     expect(manager.get_by_text("暂无匹配的模型服务")).to_be_visible()
-    assert writes == ["/credentials", "/target-bindings"]
+    assert writes == (["/target-bindings"] if kind == "local" else ["/credentials", "/target-bindings"])
     manager.get_by_label("服务来源").select_option(kind)
     manager.get_by_role("button", name="编辑服务").click()
     editor = page.get_by_role("dialog", name="编辑服务")

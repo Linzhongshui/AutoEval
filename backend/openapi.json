@@ -11449,8 +11449,15 @@
             "title": "Remote Model"
           },
           "credential_ref": {
-            "type": "string",
-            "pattern": "^[0-9a-f]{32}$",
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9a-f]{32}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Credential Ref"
           }
         },
@@ -11459,8 +11466,7 @@
         "required": [
           "model_version_id",
           "base_url",
-          "remote_model",
-          "credential_ref"
+          "remote_model"
         ],
         "title": "TargetInput"
       },

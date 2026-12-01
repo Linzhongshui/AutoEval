@@ -338,7 +338,7 @@ async def execute_job(sessions, settings, identifier):
         validate_url(target.base_url, settings.allowed_model_hosts)
         spec = {
             "kind": "planner_probe",
-            "credential": FileSecretStore(settings.secret_store_path).get(target.credential_ref),
+            "credential": FileSecretStore(settings.secret_store_path).model_key(target.credential_ref),
             "options": {
                 "base_url": target.base_url,
                 "model": target.remote_model,

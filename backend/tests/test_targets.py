@@ -139,3 +139,35 @@ def test_local_registration_accepts_executor_address():
     from autoeval.resources.targets import local_registration_url
 
     assert local_registration_url("http://localhost:8001/v1/") == "http://localhost:8001/v1"
+
+
+@pytest.mark.parametrize("kind", ["local", "official", None])
+async def test_register_without_credential(kind, tmp_path):
+    from unittest.mock import MagicMock
+    from uuid import uuid4
+
+    from fastapi import HTTPException
+
+    from autoeval.resources.targets import TargetInput, create_target
+
+    session = MagicMock()
+    sessions = MagicMock()
+    sessions.return_value.__aenter__.return_value = session
+    settings = SimpleNamespace(allowed_model_hosts=["model.example"], secret_store_path=tmp_path)
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(
+        settings=settings, sessions=sessions)), state=SimpleNamespace(request_id="test"))
+    body = TargetInput(model_version_id=uuid4(), service_kind=kind,
+                       base_url="https://model.example", remote_model="served")
+    if kind == "local":
+        from unittest.mock import AsyncMock
+
+        session.get = AsyncMock()
+        session.flush = AsyncMock()
+        await create_target(body, request)
+        assert session.add.call_args.args[0].credential_ref == ""
+        assert list(tmp_path.iterdir()) == []
+    else:
+        with pytest.raises(HTTPException) as raised:
+            await create_target(body, request)
+        assert raised.value.status_code == 422
+        sessions.assert_not_called()

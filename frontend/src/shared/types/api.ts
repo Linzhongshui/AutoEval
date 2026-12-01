@@ -3776,7 +3776,7 @@ export interface components {
             /** Remote Model */
             remote_model: string;
             /** Credential Ref */
-            credential_ref: string;
+            credential_ref?: string | null;
         };
         /** TaskInput */
         TaskInput: {

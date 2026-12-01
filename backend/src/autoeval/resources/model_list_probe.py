@@ -11,7 +11,7 @@ def check(base_url, model, key):
     conn = http.client.HTTPSConnection(url.hostname, url.port, timeout=8)
     try:
         conn.request(
-            "GET", url.path.rstrip("/") + "/models", headers={"Authorization": "Bearer " + key}
+            "GET", url.path.rstrip("/") + "/models", headers={"Authorization": "Bearer " + key} if key else {}
         )
         response = conn.getresponse()
         if response.status != 200:

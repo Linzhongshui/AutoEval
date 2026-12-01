@@ -503,7 +503,7 @@ def collect_terminal_harbor_trials(output, credential):
         try:
             with path.open("rb") as stream:
                 raw = stream.read(8 * 1024 * 1024 + 1)
-            if len(raw) > 8 * 1024 * 1024 or credential.encode() in raw:
+            if len(raw) > 8 * 1024 * 1024 or (credential and credential.encode() in raw):
                 continue
             result = json.loads(raw)
         except (OSError, ValueError):

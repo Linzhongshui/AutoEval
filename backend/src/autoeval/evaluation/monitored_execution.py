@@ -78,7 +78,7 @@ def control_for(settings, env):
     return SSHExecutor(
         SSHConnection(
             **env["ssh"],
-            credential=FileSecretStore(settings.secret_store_path).get(env["credential_ref"]),
+            credential=FileSecretStore(settings.secret_store_path).model_key(env["credential_ref"]),
         )
     )
 
@@ -513,7 +513,7 @@ async def execute_monitored_gpqa(run_id: str):
                 },
             },
         }
-        key = FileSecretStore(settings.secret_store_path).get(target.credential_ref)
+        key = FileSecretStore(settings.secret_store_path).model_key(target.credential_ref)
         await transition(sessions, identifier, "preparing", "preparing")
         result = await submit_once(
             sessions,

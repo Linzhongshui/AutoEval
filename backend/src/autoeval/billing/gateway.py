@@ -27,7 +27,7 @@ from autoeval.resources.targets import validate_url
 
 async def forward_once(request, client, url, key, body):
     call = asyncio.create_task(
-        client.post(url, headers={"Authorization": "Bearer " + key}, json=body)
+        client.post(url, headers={"Authorization": "Bearer " + key} if key else {}, json=body)
     )
 
     async def disconnected():
@@ -205,7 +205,7 @@ def create_gateway(config_path):
                 raise HTTPException(402, str(exc)) from None
         usage = None
         try:
-            key = FileSecretStore(settings.secret_store_path).get(credential_ref)
+            key = FileSecretStore(settings.secret_store_path).model_key(credential_ref)
             caller_usage = bool(body.get("stream_options", {}).get("include_usage"))
             if body.get("stream"):
                 body["stream_options"] = {**body.get("stream_options", {}), "include_usage": True}

@@ -21,7 +21,7 @@ async def relay_stream(
             client.stream(
                 "POST",
                 base.rstrip("/") + "/chat/completions",
-                headers={"Authorization": "Bearer " + key},
+                headers={"Authorization": "Bearer " + key} if key else {},
                 json=body,
             ) as response,
         ):

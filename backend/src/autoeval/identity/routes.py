@@ -46,7 +46,8 @@ def _cookie_params(settings: Settings) -> dict:
     return {
         "httponly": True,
         "samesite": "lax",
-        "secure": settings.environment == "production",
+        "secure": settings.environment == "production"
+        or settings.frontend_origin.startswith("https://"),
     }
 
 

@@ -146,7 +146,7 @@ async def test_one_report_multiple_datasets_idempotent_and_integrity(monkeypatch
     )
     session = SimpleNamespace(
         get=AsyncMock(return_value=run),
-        scalar=AsyncMock(side_effect=[snap, a, g, None]),
+        scalar=AsyncMock(side_effect=[snap, None, a, g]),
         add=added.append,
         flush=AsyncMock(),
     )
@@ -155,12 +155,59 @@ async def test_one_report_multiple_datasets_idempotent_and_integrity(monkeypatch
     assert len(added) == 1 and body["summary"]["accuracy"] is None
     assert [d["summary"]["accuracy"] for d in body["datasets"]] == [100, 0]
     assert run.state == "failed"
-    session.scalar = AsyncMock(side_effect=[snap, a, g, report])
+    session.scalar = AsyncMock(side_effect=[snap, report, a, g])
     assert await tr.publish_task_report(session, None, run.id) is report
     monkeypatch.setattr("autoeval.reporting.report_integrity.read_manifest", reader)
     assert await report_evidence_status(None, report, run, snap) == "verified"
     objects["a"]["cases"][0]["score"] = 0
     assert await report_evidence_status(None, report, run, snap) == "invalid"
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+async def test_deepswe_report_verification_replays_published_scoring(monkeypatch, legacy):
+    task, result, _ = inputs()
+    task.update(dataset="DeepSWE", task_id="DeepSWE")
+    result["cases"][0].update(
+        case_id="a",
+        score=0,
+        harbor_artifact={"files": {"verifier/reward.json": '{"reward":0,"apply_failed":1}'}},
+    )
+    run = SimpleNamespace(id=uuid.uuid4(), state="completed")
+    frozen = {"execution_origin": "real", "inputs": {"tasks": [task]}}
+    snap = SimpleNamespace(canonical_body=frozen, sha256=tr.checksum(frozen))
+    archive = SimpleNamespace(id=uuid.uuid4(), object_key="dataset", sha256=tr.checksum(result))
+    summary = tr.scored_summary(canonical_manifest(result), task, legacy_deepswe_scores=legacy)
+    assert summary["accuracy"] == (0 if legacy else None)
+    body = {
+        "schema_version": "task-report.v2",
+        "run_id": str(run.id),
+        "snapshot_sha256": snap.sha256,
+        "execution_origin": "real",
+        "summary": {"accuracy": None},
+        "validity": "complete" if legacy else "partial",
+        "datasets": [
+            {
+                "dataset_key": "DeepSWE",
+                "validity": summary["validity"],
+                "summary": summary,
+                "context": tr.dataset_context(frozen, task),
+                "archive": {"object_key": archive.object_key, "sha256": archive.sha256},
+            }
+        ],
+    }
+    report = SimpleNamespace(
+        object_key="report",
+        version=1,
+        validity=body["validity"],
+        execution_origin="real",
+        summary=body["summary"],
+        snapshot_sha256=snap.sha256,
+    )
+    monkeypatch.setattr(
+        "autoeval.reporting.report_integrity.read_manifest",
+        lambda settings, row: {"report": body, "dataset": result}[row.object_key],
+    )
+    assert await report_evidence_status(None, report, run, snap) == "verified"
 
 
 async def test_postgres_append_only_recovery(monkeypatch):

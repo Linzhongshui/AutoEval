@@ -49,9 +49,12 @@ def dataset_context(frozen, task):
     return value
 
 
-def scored_summary(raw, task, *, require_attempt_group=False):
+def scored_summary(raw, task, *, require_attempt_group=False, legacy_deepswe_scores=False):
     cases, summary = parse_output(
-        raw, {task["dataset"]: [s["sample_id"] for s in task["samples"]]}, task["dataset"]
+        raw,
+        {task["dataset"]: [s["sample_id"] for s in task["samples"]]},
+        task["dataset"],
+        legacy_deepswe_scores=legacy_deepswe_scores,
     )
     latest = {}
     for case in cases:
@@ -265,6 +268,13 @@ async def publish_task_report(session, settings, run_id, *, revision_ids=()):
         if not r or r.run_id != run_id or r.dataset_key in revisions:
             raise ValueError("Invalid recovery revision selection")
         revisions[r.dataset_key] = r
+    old = await session.scalar(
+        select(EvaluationReport).where(
+            EvaluationReport.run_id == run_id, EvaluationReport.is_current
+        )
+    )
+    previous = await asyncio.to_thread(read_manifest, settings, old) if old else None
+    prior_summaries = {d["dataset_key"]: d["summary"] for d in (previous or {}).get("datasets", [])}
     datasets = []
     for task in frozen["inputs"]["tasks"]:
         row = revisions.get(task["dataset"])
@@ -290,7 +300,14 @@ async def publish_task_report(session, settings, run_id, *, revision_ids=()):
             ref = None
         else:
             body = await asyncio.to_thread(read_manifest, settings, row)
-            summary = scored_summary(canonical_manifest(body), task)
+            prior = prior_summaries.get(task["dataset"])
+            summary = scored_summary(
+                canonical_manifest(body),
+                task,
+                legacy_deepswe_scores=(
+                    prior is not None and "verifier_apply_failed_attempts" not in prior
+                ),
+            )
             ref = {
                 "id": str(row.id),
                 "object_key": row.object_key,
@@ -323,8 +340,6 @@ async def publish_task_report(session, settings, run_id, *, revision_ids=()):
             )
         },
     }
-    old = await session.scalar(select(EvaluationReport).where(EvaluationReport.run_id == run_id, EvaluationReport.is_current))
-    previous = await asyncio.to_thread(read_manifest, settings, old) if old else None
     body = {
         "schema_version": "task-report.v2",
         "run_id": str(run_id),

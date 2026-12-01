@@ -16,6 +16,7 @@ from autoeval.infrastructure.config import Settings
 from autoeval.infrastructure.db import create_database
 from autoeval.infrastructure.models import EvaluationRun
 from autoeval.reporting.case_history import CaseExecutionRecord
+from autoeval.reporting.task_reports import scored_summary
 from autoeval.reporting.unified_outputs import archive_output, parse_output, read_raw_output
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -89,6 +90,98 @@ def test_missing_failed_and_retry_history():
     assert summary["validity"] == "partial"
 
 
+def harbor_penalties():
+    cases = [
+        {
+            "case_id": str(i),
+            "attempt": 1,
+            "status": "failed" if i < 27 else "success",
+            "score": -1.0 if i < 16 else 0.0,
+        }
+        for i in range(113)
+    ]
+    body = {
+        "schema_version": 1,
+        "tool": "ais_bench",
+        "subcommand": "harbor_agent",
+        "case_count": len(cases),
+        "total_score": -0.1416,
+        "cases": cases,
+    }
+    return body, {"DeepSWE": [case["case_id"] for case in cases]}
+
+
+@pytest.mark.parametrize("negative_cases", [True, False])
+def test_harbor_penalties_preserve_cases_and_upstream_total(negative_cases):
+    body, expected = harbor_penalties()
+    if not negative_cases:
+        for case in body["cases"]:
+            case["score"] = 0.0
+    cases, summary = parse_output(json.dumps(body).encode(), expected, "DeepSWE")
+    assert summary["observed_cases"] == summary["scored_cases"] == len(cases) == 113
+    assert summary["failed_cases"] == 27 and summary["missing_cases"] == 0
+    assert summary["validity"] == "partial" and summary["upstream_total_score"] == -0.1416
+    assert all(case["score"] == 0 for case in cases)
+    for case in cases:
+        if case["raw"]["score"] < 0:
+            assert case["score_raw"] == -1 and "negative_reward" in case["diagnostics"]
+        else:
+            assert "score_raw" not in case and "negative_reward" not in case["diagnostics"]
+
+
+@pytest.mark.parametrize("field", ["input_tokens", "output_tokens", "duration_sec"])
+def test_harbor_penalty_keeps_quantity_validation(field):
+    body, expected = harbor_penalties()
+    body["cases"][0][field] = -1
+    with pytest.raises(ValueError, match=rf"cases\[0\]\.{field}"):
+        parse_output(json.dumps(body).encode(), expected, "DeepSWE")
+
+
+def test_verifier_apply_failure_overrides_penalty_and_retains_raw_reward():
+    body, expected = harbor_penalties()
+    body["cases"][0]["harbor_artifact"] = {
+        "files": {"verifier/reward.json": '{"reward":0,"apply_failed":1}'}
+    }
+    cases, summary = parse_output(json.dumps(body).encode(), expected, "DeepSWE")
+    assert cases[0]["score"] is None and cases[0]["score_raw"] == -1
+    assert cases[0]["error_code"] == "DEEPSWE_VERIFIER_APPLY_FAILED"
+    assert cases[1]["score"] == 0 and cases[1]["score_raw"] == -1
+    assert summary["scored_cases"] == 112 and summary["verifier_apply_failed_attempts"] == 1
+
+
+def test_penalty_report_counts_failures_separately_from_missing_samples():
+    body, expected = harbor_penalties()
+    task = {
+        "dataset": "DeepSWE",
+        "subset_scope": "full",
+        "samples": [{"sample_id": s} for s in expected["DeepSWE"]],
+    }
+    report = scored_summary(json.dumps(body).encode(), task)
+    assert (report["successful_samples"], report["failed_samples"], report["missing_samples"]) == (
+        86,
+        27,
+        0,
+    )
+    assert report["validity"] == "partial" and report["accuracy"] is None
+
+
+@pytest.mark.parametrize("field", ["score", "total_score"])
+def test_accuracy_output_rejects_negative_scores(field):
+    body = small()
+    row = body["cases"][0] if field == "score" else body
+    row[field] = -1
+    with pytest.raises(ValueError, match=field):
+        parse(body)
+
+
+@pytest.mark.parametrize("score", [True, float("inf"), float("-inf"), float("nan")])
+def test_harbor_reward_requires_finite_number(score):
+    body, expected = harbor_penalties()
+    body["cases"][0]["score"] = score
+    with pytest.raises(ValueError, match="score"):
+        parse_output(json.dumps(body).encode(), expected, "DeepSWE")
+
+
 @pytest.mark.parametrize("change", ["schema", "duplicate", "count", "tokens", "foreign"])
 def test_invalid_contract(change):
     body = small()
@@ -104,6 +197,68 @@ def test_invalid_contract(change):
         body["cases"][0]["case_id"] = "foreign"
     with pytest.raises(ValueError):
         parse(body)
+
+
+@pytest.mark.parametrize("source", ["verifier/reward.json", "result.json"])
+def test_deepswe_apply_failure_preserves_native_evidence_and_valid_zero(source):
+    from autoeval.reporting.task_reports import scored_summary
+
+    reward = {"reward": 0, "apply_failed": 1}
+    document = {"verifier_result": {"rewards": reward}} if source == "result.json" else reward
+    invalid = {
+        "case_id": "a",
+        "attempt": 1,
+        "status": "success",
+        "score": 0,
+        "harbor_artifact": {"trial_name": "trial-a", "files": {source: json.dumps(document)}},
+    }
+    valid = {
+        "case_id": "b",
+        "attempt": 1,
+        "status": "success",
+        "score": 0,
+        "harbor_artifact": {
+            "trial_name": "trial-b",
+            "files": {"verifier/reward.json": '{"reward":0}'},
+        },
+    }
+    raw = json.dumps(
+        {
+            "schema_version": 1,
+            "tool": "ais_bench",
+            "subcommand": "harbor_agent",
+            "case_count": 2,
+            "cases": [invalid, valid],
+            "total_score": 0,
+        }
+    ).encode()
+    expected = {"DeepSWE": ["a", "b"]}
+    (bad, good), summary = parse_output(raw, expected, "DeepSWE")
+    assert bad["raw"] == invalid
+    assert (bad["status"], bad["score"], bad["error_code"]) == (
+        "failed",
+        None,
+        "DEEPSWE_VERIFIER_APPLY_FAILED",
+    )
+    assert (good["status"], good["score"]) == ("success", 0)
+    assert summary["scored_cases"] == 1 and summary["missing_cases"] == 0
+    task = {
+        "dataset": "DeepSWE",
+        "attempts": 1,
+        "subset_scope": "full",
+        "compilation": {"config": {"subcommand": "harbor_agent"}},
+        "samples": [{"sample_id": name} for name in expected["DeepSWE"]],
+    }
+    for follow_up in (False, True):
+        report = scored_summary(raw, task, require_attempt_group=follow_up)
+        assert report["validity"] == "partial" and report["accuracy"] is None
+        assert report["verifier_apply_failed_attempts"] == 1
+        assert report["successful_samples"] == report["failed_samples"] == 1
+    legacy = scored_summary(raw, task, legacy_deepswe_scores=True)
+    assert legacy["validity"] == "complete" and legacy["accuracy"] == 0
+    assert "verifier_apply_failed_attempts" not in legacy
+    (other, _), _ = parse_output(raw, {"AutomationBench": ["a", "b"]}, "AutomationBench")
+    assert other["status"] == "success" and other["score"] == 0
 
 
 def test_explicit_owned_collection_and_unique_execution_directory():
@@ -142,11 +297,11 @@ async def test_archive_idempotency_conflict_and_original_bytes():
                     state="completed",
                 )
             )
-        raw = json.dumps(small(), indent=2).encode()
-        expected = {"GPQA_diamond": ["0", "1"]}
+        body, expected = harbor_penalties()
+        raw = json.dumps(body, indent=2).encode()
         first, duplicate = await asyncio.gather(
-            archive_output(sessions, settings, run_id, "test", raw, expected),
-            archive_output(sessions, settings, run_id, "test", raw, expected),
+            archive_output(sessions, settings, run_id, "test", raw, expected, "DeepSWE"),
+            archive_output(sessions, settings, run_id, "test", raw, expected, "DeepSWE"),
         )
         assert first == duplicate
         async with sessions() as session:
@@ -156,22 +311,34 @@ async def test_archive_idempotency_conflict_and_original_bytes():
                     .select_from(CaseExecutionRecord)
                     .where(CaseExecutionRecord.run_id == run_id)
                 )
-                == 2
+                == 113
             )
+            penalty = await session.scalar(
+                select(CaseExecutionRecord).where(
+                    CaseExecutionRecord.run_id == run_id, CaseExecutionRecord.sample_id == "0"
+                )
+            )
+            assert penalty.state == "failed" and penalty.tool_metadata["score"] == 0
+            assert penalty.tool_metadata["score_raw"] == -1
         artifact = {
             "object_key": f"unified-results/{run_id}/{hashlib.sha256(raw).hexdigest()}.json",
             "sha256": hashlib.sha256(raw).hexdigest(),
         }
         assert await asyncio.to_thread(read_raw_output, settings, artifact) == raw
-        bad = small()
-        bad["cases"][0]["score"] = 0
+        body["cases"][0]["score"] = 0
         with pytest.raises(ValueError):
             await archive_output(
-                sessions, settings, run_id, "test", json.dumps(bad).encode(), expected
+                sessions, settings, run_id, "test", json.dumps(body).encode(), expected, "DeepSWE"
             )
         with pytest.raises(ValueError):
             await archive_output(
-                sessions, settings, run_id, "different", json.dumps(bad).encode(), expected
+                sessions,
+                settings,
+                run_id,
+                "different",
+                json.dumps(body).encode(),
+                expected,
+                "DeepSWE",
             )
     finally:
         await engine.dispose()

@@ -4,6 +4,143 @@
  */
 
 export interface paths {
+    "/api/autoeval/v1/auth/providers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Providers */
+        get: operations["providers_api_autoeval_v1_auth_providers_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/autoeval/v1/auth/login/{provider}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Login */
+        get: operations["login_api_autoeval_v1_auth_login__provider__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/autoeval/v1/auth/callback/{provider}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Callback */
+        get: operations["callback_api_autoeval_v1_auth_callback__provider__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/autoeval/v1/auth/logout": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Logout */
+        post: operations["logout_api_autoeval_v1_auth_logout_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/autoeval/v1/auth/me": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Me */
+        get: operations["me_api_autoeval_v1_auth_me_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/autoeval/v1/admin/users": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Users */
+        get: operations["list_users_api_autoeval_v1_admin_users_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/autoeval/v1/admin/users/{user_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Update User */
+        patch: operations["update_user_api_autoeval_v1_admin_users__user_id__patch"];
+        trace?: never;
+    };
+    "/api/autoeval/v1/admin/config": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Config */
+        get: operations["get_config_api_autoeval_v1_admin_config_get"];
+        /** Update Config */
+        put: operations["update_config_api_autoeval_v1_admin_config_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/autoeval/v1/data-workbench/entries": {
         parameters: {
             query?: never;
@@ -97,10 +234,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /**
-         * Repository Tags
-         * @description Current repository labels only; immutable input identities remain commit-based.
-         */
+        /** Repository Tags */
         get: operations["repository_tags_api_autoeval_v1_standard_inputs_tags_get"];
         put?: never;
         post?: never;
@@ -396,6 +530,23 @@ export interface paths {
         put?: never;
         /** Submit */
         post: operations["submit_api_autoeval_v1_aisbench_monitored_runs_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/autoeval/v1/planning/batch-configure": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Configure Selection */
+        post: operations["configure_selection_api_autoeval_v1_planning_batch_configure_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1720,6 +1871,9 @@ export interface paths {
         /**
          * Review
          * @description Mark one immutable report as an approved history source; never edits evidence.
+         *
+         *     仅管理员可审核（approve）或撤销（revoke）；操作人与操作结果写入审计与
+         *     报告字段，普通用户调用会被角色守卫以 403 拒绝。
          */
         post: operations["review_api_autoeval_v1_reports__report_id__review_post"];
         delete?: never;
@@ -1856,6 +2010,45 @@ export interface components {
             /** Accepted */
             accepted: boolean;
         };
+        /** AdminConfigView */
+        AdminConfigView: {
+            /** Enforce Task Budget */
+            enforce_task_budget: boolean;
+            /** Evaluation Follow Up Enabled */
+            evaluation_follow_up_enabled: boolean;
+            /** Langfuse Browser Url */
+            langfuse_browser_url: string | null;
+            /** Langfuse Host */
+            langfuse_host: string | null;
+            /** Langfuse Project Id */
+            langfuse_project_id: string | null;
+            /** Billing Execution Config */
+            billing_execution_config: string | null;
+        };
+        /** AdminUserView */
+        AdminUserView: {
+            /** Id */
+            id: string;
+            /** Provider */
+            provider: string;
+            /** Login */
+            login: string;
+            /** Display Name */
+            display_name: string;
+            /** Email */
+            email: string | null;
+            /** Avatar Url */
+            avatar_url: string | null;
+            /**
+             * Role
+             * @enum {string}
+             */
+            role: "superadmin" | "admin" | "regular";
+            /** Suspended At */
+            suspended_at: string | null;
+            /** Created At */
+            created_at: string | null;
+        };
         /** AgentXPerformance */
         AgentXPerformance: {
             /**
@@ -1896,6 +2089,19 @@ export interface components {
         ApplyInput: {
             /** Input Sha256 */
             input_sha256: string;
+        };
+        /** AuthResponse[CurrentUserView] */
+        AuthResponse_CurrentUserView_: {
+            data: components["schemas"]["CurrentUserView"];
+        };
+        /** AuthResponse[LogoutResult] */
+        AuthResponse_LogoutResult_: {
+            data: components["schemas"]["LogoutResult"];
+        };
+        /** AuthResponse[list[ProviderOption]] */
+        AuthResponse_list_ProviderOption__: {
+            /** Data */
+            data: components["schemas"]["ProviderOption"][];
         };
         /** BatchCaseAccepted */
         BatchCaseAccepted: {
@@ -2052,6 +2258,10 @@ export interface components {
             tool_revisions?: string[];
             /** Display Name */
             display_name?: string | null;
+            /** Standard Revision */
+            standard_revision?: string | null;
+            /** Standard Version Name */
+            standard_version_name?: string | null;
             /** Id */
             id: string;
             /** Dataset */
@@ -2180,6 +2390,41 @@ export interface components {
             /** Scope */
             scope: string;
         };
+        /** ConfigUpdate */
+        ConfigUpdate: {
+            /** Updates */
+            updates: {
+                [key: string]: unknown;
+            };
+        };
+        /** ConfigureSelection */
+        ConfigureSelection: {
+            /**
+             * Target Id
+             * Format: uuid
+             */
+            target_id: string;
+            /** Datasets */
+            datasets: ("GPQA" | "MMMU-Pro" | "DeepSWE" | "AutomationBench")[];
+            /** Resource Ids */
+            resource_ids?: string[];
+            /** Revision */
+            revision?: string | null;
+        };
+        /** ConfiguredDataset */
+        ConfiguredDataset: {
+            /**
+             * Dataset
+             * @enum {string}
+             */
+            dataset: "GPQA" | "MMMU-Pro" | "DeepSWE" | "AutomationBench";
+            /** Compilation Id */
+            compilation_id?: string | null;
+            /** Display Name */
+            display_name?: string | null;
+            /** Blocking Reasons */
+            blocking_reasons?: string[];
+        };
         /** Confirm */
         Confirm: {
             bundle: components["schemas"]["Bundle"];
@@ -2223,6 +2468,26 @@ export interface components {
              * Format: password
              */
             value: string;
+        };
+        /** CurrentUserView */
+        CurrentUserView: {
+            /** Id */
+            id: string;
+            /** Provider */
+            provider: string;
+            /** Login */
+            login: string;
+            /** Display Name */
+            display_name: string;
+            /** Email */
+            email: string | null;
+            /** Avatar Url */
+            avatar_url: string | null;
+            /**
+             * Role
+             * @enum {string}
+             */
+            role: "superadmin" | "admin" | "regular";
         };
         /** CurveInput */
         CurveInput: {
@@ -2381,6 +2646,18 @@ export interface components {
             /** Request Id */
             request_id: string;
         };
+        /** Envelope[AdminConfigView] */
+        Envelope_AdminConfigView_: {
+            data: components["schemas"]["AdminConfigView"];
+            /** Request Id */
+            request_id: string;
+        };
+        /** Envelope[AdminUserView] */
+        Envelope_AdminUserView_: {
+            data: components["schemas"]["AdminUserView"];
+            /** Request Id */
+            request_id: string;
+        };
         /** Envelope[AppliedPlan] */
         Envelope_AppliedPlan_: {
             data: components["schemas"]["AppliedPlan"];
@@ -2490,6 +2767,13 @@ export interface components {
             data: {
                 [key: string]: unknown;
             };
+            /** Request Id */
+            request_id: string;
+        };
+        /** Envelope[list[ConfiguredDataset]] */
+        Envelope_list_ConfiguredDataset__: {
+            /** Data */
+            data: components["schemas"]["ConfiguredDataset"][];
             /** Request Id */
             request_id: string;
         };
@@ -2781,6 +3065,11 @@ export interface components {
             direction: string;
             /** Entries */
             entries: components["schemas"]["LeaderboardEntry"][];
+        };
+        /** LogoutResult */
+        LogoutResult: {
+            /** Ok */
+            ok: boolean;
         };
         /** ManifestInput */
         ManifestInput: {
@@ -3098,6 +3387,13 @@ export interface components {
             tool: components["schemas"]["ToolContract"];
             /** Compilation Id */
             compilation_id?: string | null;
+        };
+        /** ProviderOption */
+        ProviderOption: {
+            /** Provider */
+            provider: string;
+            /** Display Name */
+            display_name: string;
         };
         /** RegisterExecutor */
         RegisterExecutor: {
@@ -3557,6 +3853,17 @@ export interface components {
              */
             parallelism_owner: "tool" | "platform";
         };
+        /** TotalPageEnvelope[AdminUserView] */
+        TotalPageEnvelope_AdminUserView_: {
+            /** Data */
+            data: components["schemas"]["AdminUserView"][];
+            /** Next Offset */
+            next_offset: number | null;
+            /** Total */
+            total: number;
+            /** Request Id */
+            request_id: string;
+        };
         /** TotalPageEnvelope[CaseExecutionItem] */
         TotalPageEnvelope_CaseExecutionItem_: {
             /** Data */
@@ -3567,6 +3874,13 @@ export interface components {
             total: number;
             /** Request Id */
             request_id: string;
+        };
+        /** UserPatch */
+        UserPatch: {
+            /** Role */
+            role?: ("superadmin" | "admin" | "regular") | null;
+            /** Suspended */
+            suspended?: boolean | null;
         };
         /** ValidationError */
         ValidationError: {
@@ -3590,6 +3904,256 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    providers_api_autoeval_v1_auth_providers_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthResponse_list_ProviderOption__"];
+                };
+            };
+        };
+    };
+    login_api_autoeval_v1_auth_login__provider__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                provider: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            302: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    callback_api_autoeval_v1_auth_callback__provider__get: {
+        parameters: {
+            query?: {
+                code?: string | null;
+                state?: string | null;
+                error?: string | null;
+            };
+            header?: never;
+            path: {
+                provider: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            302: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    logout_api_autoeval_v1_auth_logout_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthResponse_LogoutResult_"];
+                };
+            };
+        };
+    };
+    me_api_autoeval_v1_auth_me_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthResponse_CurrentUserView_"];
+                };
+            };
+            /** @description Login required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    list_users_api_autoeval_v1_admin_users_get: {
+        parameters: {
+            query?: {
+                offset?: number;
+                limit?: number;
+                q?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TotalPageEnvelope_AdminUserView_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_user_api_autoeval_v1_admin_users__user_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UserPatch"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Envelope_AdminUserView_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_config_api_autoeval_v1_admin_config_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Envelope_AdminConfigView_"];
+                };
+            };
+        };
+    };
+    update_config_api_autoeval_v1_admin_config_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConfigUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Envelope_AdminConfigView_"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     entries_api_autoeval_v1_data_workbench_entries_get: {
         parameters: {
             query?: {
@@ -3937,7 +4501,7 @@ export interface operations {
                 include_test?: boolean;
                 revision?: string;
                 source_model?: string | null;
-                dataset?: string | null;
+                dataset?: string[] | null;
                 include_operator?: boolean;
             };
             header?: never;
@@ -4339,6 +4903,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    configure_selection_api_autoeval_v1_planning_batch_configure_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConfigureSelection"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Envelope_list_ConfiguredDataset__"];
                 };
             };
             /** @description Validation Error */

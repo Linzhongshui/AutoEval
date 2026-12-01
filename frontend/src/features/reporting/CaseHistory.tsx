@@ -50,6 +50,7 @@ const STATUS: Record<string, { label: string; tone: string }> = {
   started: { label: "执行中 / 待查证", tone: "running" },
 };
 const errorCategories: Record<string, string> = {
+  DEEPSWE_VERIFIER_APPLY_FAILED: "评分无效：验证器未能应用补丁",
   UPSTREAM_TIMEOUT: "上游请求超时",
   UPSTREAM_EXECUTION_FAILURE: "上游执行失败",
 };
@@ -279,7 +280,7 @@ export function CaseHistory({ initialRun = "", datasets = [], fixedDataset, task
                   <td>第 {row.attempt_no} 次</td>
                   <td>
                     <span className={`case-status ${status.tone}`}>{taskView && row.state === "failed" && <CircleAlert size={14} aria-hidden="true" />}{status.label}</span>
-                    {row.error_code && <small className="case-cell-note">{taskView ? errorCategories[row.error_code] ?? row.error_code : row.error_code}</small>}
+                    {row.error_code && <small className="case-cell-note">{errorCategories[row.error_code] ?? row.error_code}</small>}
                   </td>
                   <td>{caseScore(row.tool_metadata)}{row.metadata_provenance && <small className="muted">恢复评分已核验</small>}</td>
                   {!taskView && <td>{time(row.created_at)}</td>}

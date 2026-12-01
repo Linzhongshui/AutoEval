@@ -12,6 +12,7 @@ from sqlalchemy import select, text
 from autoeval.infrastructure.config import get_settings
 from autoeval.infrastructure.db import create_database
 from autoeval.infrastructure.models import RunSnapshot
+from autoeval.infrastructure.platform_config import load_config_overlay
 from autoeval.infrastructure.secrets import FileSecretStore
 from autoeval.planning.artifacts import artifact, current_preflight
 from autoeval.planning.models import PlanningArtifact, PlanningJob
@@ -423,6 +424,8 @@ async def execute_job(sessions, settings, identifier):
 async def serve():
     settings = get_settings()
     engine, sessions = create_database(settings)
+    # 与 API 一致：启动时叠加管理员保存的平台配置（预算开关、Langfuse 链接等）
+    await load_config_overlay(sessions, settings)
     probe_ids = [
         uuid.UUID(v.strip())
         for v in os.environ.get("AE_PLANNING_PROBE_JOB_IDS", "").split(",")

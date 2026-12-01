@@ -6,6 +6,30 @@ import math
 import re
 from pathlib import PurePosixPath
 
+DEEPSWE_APPLY_FAILED = "DEEPSWE_VERIFIER_APPLY_FAILED"
+
+
+def deepswe_apply_failed(case):
+    """Look for an explicit verifier marker in the scoring files attached to this trial."""
+    artifact = case.get("harbor_artifact")
+    files = artifact.get("files") if isinstance(artifact, dict) else None
+    if not isinstance(files, dict):
+        return False
+    for path in ("verifier/reward.json", "result.json"):
+        content = files.get(path)
+        if not isinstance(content, str):
+            continue
+        try:
+            reward = json.loads(content)
+        except ValueError:
+            continue
+        if path == "result.json" and isinstance(reward, dict):
+            verifier = reward.get("verifier_result")
+            reward = verifier.get("rewards") if isinstance(verifier, dict) else None
+        if isinstance(reward, dict) and reward.get("apply_failed") == 1:
+            return True
+    return False
+
 
 def allowed_result_datasets(dataset, config):
     params = config["params"]
@@ -52,20 +76,20 @@ def normalize_result_identities(result, dataset, config, samples):
     if not isinstance(value.get("cases"), list):
         raise ValueError("Invalid result cases")  # noqa: TRY004 - result validation contract
     recovered_score = False
-    for case in value["cases"]:
+    for index, case in enumerate(value["cases"]):
         if not isinstance(case, dict):
             raise ValueError("Invalid result case")  # noqa: TRY004 - result validation contract
         reported = case.get("dataset")
         # Harbor's per-trial contract omits dataset; the child input fixes it.
         if reported is not None and reported not in allowed:
-            raise ValueError("Unexpected result dataset")
+            raise ValueError(f"Unexpected result dataset at cases[{index}].dataset")
         identifier = case.get("case_id")
         if not isinstance(identifier, str):
-            raise ValueError("Invalid result sample")  # noqa: TRY004 - result validation contract
+            raise ValueError(f"Invalid result sample at cases[{index}].case_id")  # noqa: TRY004
         if identifier in aliases:
             case["case_id"] = aliases[identifier]
         elif identifier not in sample_ids:
-            raise ValueError("Unexpected result sample")
+            raise ValueError(f"Unexpected result sample at cases[{index}].case_id")
         case["dataset"] = dataset
         if dataset == "AutomationBench" and case.get("status") == "success":
             missing_score = case.get("score") is None

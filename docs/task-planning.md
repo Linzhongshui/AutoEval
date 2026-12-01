@@ -65,6 +65,8 @@ python -m pip install 'git+https://github.com/SJTUyh/AutoEval-Benchmark-Adaptor@
 
 控制台在预检后显示匹配主机、工具版本和计划容器数。任务详情显示实际容器短 ID、样本进度和回收状态。创建回执丢失时按子任务身份查回；工具提交结果未知时保留租约并查证。新测评使用 `POST /api/autoeval/v1/evaluation-tasks` 或已有规划提交入口。旧试点提交接口仅回读匹配的历史幂等请求。
 
+恢复轮询时，如果远端作业已返回 `cleaned`，或在原节点按任务容器名和已登记的容器 ID 均确认容器消失，子任务按已有取消请求记为取消，否则记为失败。清理流程确认完成后归还容量。SSH 暂时不可用、容器身份不符或作业状态未知时，Worker 继续按原身份查证。
+
 ### 统一 AISBench 镜像与节点挂载
 
 在 `AE_PLANNING_CONTAINER_CONFIG` 中为试点节点增加 `datasets` 后，该节点启用统一执行模式。API 和各 Worker 须读取同一份完整配置。以下为字段示意，部署时填入实际 ID 和完整提交号，并保留节点原有的固定规划容器与执行模板。

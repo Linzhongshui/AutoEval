@@ -249,13 +249,16 @@ async def dataset_cases(session, settings, run_id, context, archive, dataset_key
         if record is not None:
             current = record_view(record, statuses.get(record.id, "unsupported"))
             if sample_id in cases:
-                current["score"] = cases[sample_id]["score"]
-                current["attempt_no"] = cases[sample_id]["attempt_no"]
+                case = cases[sample_id]
+                if case.get("error_code"):
+                    current.update(
+                        state="failed", status=case["status"], error_code=case["error_code"]
+                    )
+                current["score"] = case["score"]
+                current["attempt_no"] = case["attempt_no"]
                 current["has_evidence"] = True
                 current["evidence_status"] = "available"
-                current["score_status"] = (
-                    "scored" if cases[sample_id]["score"] is not None else "missing"
-                )
+                current["score_status"] = "scored" if case["score"] is not None else "missing"
             result[sample_id] = current
         elif sample_id in cases:
             case = cases[sample_id]
@@ -263,7 +266,7 @@ async def dataset_cases(session, settings, run_id, context, archive, dataset_key
                 "score": case["score"],
                 "state": "succeeded" if case["status"] == "success" else "failed",
                 "attempt_no": case["attempt_no"],
-                "error_code": None,
+                "error_code": case.get("error_code"),
                 "has_evidence": True,
                 "evidence_status": "available",
                 "score_status": "scored" if case["score"] is not None else "missing",

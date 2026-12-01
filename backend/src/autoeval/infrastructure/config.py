@@ -1,10 +1,11 @@
+import urllib.parse
 import uuid
 from functools import lru_cache
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import Field, SecretStr, model_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic import Field, SecretStr, field_validator, model_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
 class Settings(BaseSettings):
@@ -22,7 +23,20 @@ class Settings(BaseSettings):
     planning_container_config: str | None = None
     model_config = SettingsConfigDict(env_prefix="AE_", env_file=".env", extra="ignore")
     environment: Literal["development", "test", "production"] = "development"
-    auth_mode: Literal["local"] = "local"
+    auth_mode: Literal["local", "oauth"] = "local"
+    # 逗号分隔的纯文本列表（NoDecode 跳过 pydantic-settings 的 JSON 解码）
+    oauth_enabled_providers: Annotated[list[str], NoDecode] = ["github", "gitcode"]
+    # 首管理员引导白名单：provider:provider_uid（稳定标识，而非可变登录名）
+    admin_accounts: Annotated[list[str], NoDecode] = []
+    # 首超级管理员引导白名单：provider:provider_uid；仅账号创建时生效
+    superadmin_accounts: Annotated[list[str], NoDecode] = []
+    github_client_id: SecretStr = SecretStr("")
+    github_client_secret: SecretStr = SecretStr("")
+    gitcode_client_id: SecretStr = SecretStr("")
+    gitcode_client_secret: SecretStr = SecretStr("")
+    oauth_redirect_base: str = "http://127.0.0.1:8000"
+    frontend_origin: str = "http://127.0.0.1:5173"
+    session_ttl_hours: int = Field(default=168, ge=1, le=8760)
     database_url: SecretStr = SecretStr(
         "postgresql+asyncpg://autoeval:autoeval@127.0.0.1:5432/autoeval"
     )
@@ -51,11 +65,62 @@ class Settings(BaseSettings):
     allowed_model_hosts: list[str] = ["api.deepseek.com"]
     docker_executable: str = "docker"
 
+    @field_validator(
+        "oauth_enabled_providers", "admin_accounts", "superadmin_accounts", mode="before"
+    )
+    @classmethod
+    def split_csv_list(cls, value):
+        if isinstance(value, str):
+            return [item.strip() for item in value.split(",") if item.strip()]
+        return value
+
     @model_validator(mode="after")
-    def local_only(self):
-        if self.environment == "production":
+    def production_identity_config(self):
+        # 免登录（local）模式仅限开发/测试环境；正式环境必须走 OAuth：
+        # 至少配置一个平台的完整应用凭据，且前端源/回调必须是非本机地址，
+        # 否则拒绝启动（维护接口自然随之受限，data workbench 亦拒绝生产环境）。
+        if self.environment != "production":
+            return self
+        if self.auth_mode != "oauth":
             raise ValueError(
-                "Production identity is not implemented; local auth is development only"
+                "Production requires OAuth identity; AE_AUTH_MODE=local is development only"
+            )
+        enabled = set(self.oauth_enabled_providers)
+        providers_ready = (
+            "github" in enabled
+            and self.github_client_id.get_secret_value()
+            and self.github_client_secret.get_secret_value()
+        ) or (
+            "gitcode" in enabled
+            and self.gitcode_client_id.get_secret_value()
+            and self.gitcode_client_secret.get_secret_value()
+        )
+        if not providers_ready:
+            raise ValueError(
+                "Production OAuth requires at least one fully configured enabled provider "
+                "(matching credentials for a provider listed in AE_OAUTH_ENABLED_PROVIDERS)"
+            )
+        # 生产环境的 state/会话 Cookie 带 Secure 标记，只有 HTTPS 才能携带；
+        # 同时拒绝回环地址（本机调试配置误带进生产会导致登录回调失败）。
+        loopback_hosts = {"localhost", "127.0.0.1", "::1"}
+        for label, value in (
+            ("frontend origin", self.frontend_origin),
+            ("OAuth redirect base", self.oauth_redirect_base),
+        ):
+            parsed = urllib.parse.urlsplit(value)
+            if parsed.scheme != "https":
+                raise ValueError(
+                    f"Production requires an HTTPS {label}: "
+                    "secure session cookies are not sent over plain HTTP"
+                )
+            if not parsed.hostname or parsed.hostname in loopback_hosts:
+                raise ValueError(f"Production requires a public {label}")
+        if urllib.parse.urlsplit(self.frontend_origin).hostname != urllib.parse.urlsplit(
+            self.oauth_redirect_base
+        ).hostname:
+            raise ValueError(
+                "AE_FRONTEND_ORIGIN and AE_OAUTH_REDIRECT_BASE must use the same hostname "
+                "for OAuth state and session cookies"
             )
         return self
 

@@ -18,6 +18,7 @@ from autoeval.infrastructure.contracts import JobRef
 from autoeval.infrastructure.db import create_database
 from autoeval.infrastructure.domain import RunState, check_transition
 from autoeval.infrastructure.models import EvaluationRun, RunEvent, RunSnapshot
+from autoeval.infrastructure.platform_config import load_config_overlay
 from autoeval.reporting.case_history import CaseExecutionRecord
 from autoeval.resources.docker_executor import DockerExecutor
 
@@ -220,6 +221,8 @@ async def reconcile_run(sessions, client, settings, run_id):
 async def serve():
     settings = get_settings()
     engine, sessions = create_database(settings)
+    # 与 API 一致：启动时叠加管理员保存的平台配置，避免对账逻辑按环境默认值运行
+    await load_config_overlay(sessions, settings)
     try:
         client = await Client.connect(
             settings.temporal_address, namespace=settings.temporal_namespace

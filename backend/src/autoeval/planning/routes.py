@@ -8,7 +8,7 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, Header, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select, text
+from sqlalchemy import case, select, text
 from sqlalchemy.dialects.postgresql import insert
 
 from autoeval.catalog.adaptor_versions import LEGACY_ADAPTOR, RUNTIME_FIELDS
@@ -244,6 +244,7 @@ async def rename_compilation(compilation_id: uuid.UUID, body: CompilationName, r
 @router.get("/options", response_model=ObjectPageEnvelope[PlanningOptions])
 async def options(request: Request, offset: int = 0, limit: int = 100, include_test: bool = False):
     from autoeval.catalog.models import EvaluationProfile
+    from autoeval.catalog.profiles import applicable_profile
 
     if offset < 0 or not 1 <= limit <= 200:
         raise HTTPException(422, "Invalid pagination")
@@ -261,17 +262,13 @@ async def options(request: Request, offset: int = 0, limit: int = 100, include_t
             select(CompilationDisplayName.compilation_id, CompilationDisplayName.name)
             .where(CompilationDisplayName.compilation_id.in_([c.id for c in compilations]))
         )).all())
+        visible_profile = True if include_test else ~EvaluationProfile.profile_key.bool_op("~")(
+            r"^(fixture-[a-f0-9]{32}|browser-[a-f0-9]{12}|pipeline-[a-f0-9]{32})$"
+        )
         profiles = list(
             await session.scalars(
                 select(EvaluationProfile)
-                .where(EvaluationProfile.dataset_name.in_(DATASETS))
-                .where(
-                    True
-                    if include_test
-                    else ~EvaluationProfile.profile_key.op("~")(
-                        r"^(fixture-[a-f0-9]{32}|browser-[a-f0-9]{12}|pipeline-[a-f0-9]{32})$"
-                    )
-                )
+                .where(EvaluationProfile.dataset_name.in_(DATASETS), visible_profile)
                 .order_by(EvaluationProfile.created_at.desc(), EvaluationProfile.id)
                 .offset(offset)
                 .limit(limit + 1)
@@ -298,22 +295,31 @@ async def options(request: Request, offset: int = 0, limit: int = 100, include_t
         sources = {r.id: r.benchmark for r in source_rows}
         standard_revisions = {r.id: r.revision for r in source_rows if r.repository == STANDARD_REPO}
         labels = {r.id: r.source_model + " / " + r.benchmark for r in source_rows}
+        dataset = case(
+            (StandardInputVersion.benchmark == "GPQA_Diamond", "GPQA"),
+            else_=StandardInputVersion.benchmark,
+        )
+        profile_rows = await session.execute(
+            select(StandardInputCompilation.id, EvaluationProfile)
+            .select_from(StandardInputCompilation)
+            .join(StandardInputVersion, StandardInputVersion.id == StandardInputCompilation.input_id)
+            .join(EvaluationProfile, applicable_profile(dataset, StandardInputCompilation.id))
+            .where(StandardInputCompilation.id.in_([c.id for c in compilations]), visible_profile)
+        )
         tool_revisions = {}
-        for dataset, binding, contract in (await session.execute(
-            select(EvaluationProfile.dataset_name, EvaluationProfile.compilation_id, EvaluationProfile.contract)
-            .where(EvaluationProfile.compilation_id.is_(None) | EvaluationProfile.compilation_id.in_([c.id for c in compilations]))
-        )).all():
-            if contract.get("revision"):
-                tool_revisions.setdefault(binding or dataset, set()).add(contract["revision"])
-        scoped_manifests = {}
-        for profile in await session.scalars(
-            select(EvaluationProfile).where(
-                EvaluationProfile.compilation_id.in_([c.id for c in compilations])
+        allowed_manifests = {c.id: set() for c in compilations}
+        archived = set(request.app.state.settings.archived_manifest_ids)
+        for compilation_id, profile in profile_rows:
+            if revision := profile.contract.get("revision"):
+                tool_revisions.setdefault(compilation_id, set()).add(revision)
+            allowed_manifests[compilation_id].update(
+                str(mid) for mid in (profile.full_manifest_id, profile.lite_manifest_id)
+                if mid and mid not in archived
             )
-        ):
-            scoped_manifests.setdefault(profile.compilation_id, set()).update(
-                str(mid) for mid in (profile.full_manifest_id, profile.lite_manifest_id) if mid
-            )
+        for c in compilations:
+            bound = c.payload.get("runtime_config", {}).get("manifest_ids")
+            if isinstance(bound, list):
+                allowed_manifests[c.id].intersection_update(bound)
         manifest_ids = {m for p in profiles for m in (p.full_manifest_id, p.lite_manifest_id) if m}
         manifests = list(
             await session.scalars(
@@ -335,9 +341,7 @@ async def options(request: Request, offset: int = 0, limit: int = 100, include_t
                             "display_name": names.get(c.id),
                             "standard_revision": standard_revisions.get(c.input_id),
                             "standard_version_name": c.payload.get("standard_version_name"),
-                            "tool_revisions": sorted(tool_revisions.get(
-                                c.id if c.id in scoped_manifests else ("GPQA" if sources.get(c.input_id) == "GPQA_Diamond" else sources.get(c.input_id)), set()
-                            )),
+                            "tool_revisions": sorted(tool_revisions.get(c.id, ())),
                             "label": labels.get(c.input_id, "")
                             + " / "
                             + c.payload.get("template_version", ""),
@@ -349,11 +353,7 @@ async def options(request: Request, offset: int = 0, limit: int = 100, include_t
                                     for k, v in c.payload.get("runtime_config", {}).items()
                                     if k not in {"work_dir", "container_name"}
                                 },
-                                **(
-                                    {"manifest_ids": sorted(scoped_manifests[c.id])}
-                                    if c.id in scoped_manifests
-                                    else {}
-                                ),
+                                "manifest_ids": sorted(allowed_manifests[c.id]),
                             },
                             "target_id": (c.payload.get("credential_binding") or {}).get(
                                 "target_id"

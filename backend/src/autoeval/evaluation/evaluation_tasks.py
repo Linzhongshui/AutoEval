@@ -462,20 +462,45 @@ async def project_follow_up_detail(session, run_id, data, tasks):
         .order_by(ExecutionRound.number.desc())
         .limit(1)
     )
-    if current is None:
-        return
-    data["current_round"] = current.number
     report = await session.scalar(
         select(EvaluationReport).where(
             EvaluationReport.run_id == run_id,
             EvaluationReport.is_current,
-            EvaluationReport.version == current.number,
         )
     )
+    if current is not None and report is not None and report.execution_round != current.number:
+        report = None
     summaries = {
         dataset["dataset_key"]: dataset["summary"]
         for dataset in (report.summary.get("dataset_results", []) if report else [])
     }
+    original = {dataset["task_id"]: dataset for dataset in data["datasets"]}
+    data["datasets"] = [original[task["task_id"]] for task in tasks if task["task_id"] in original]
+
+    def project_summary(task):
+        name = task["dataset"]
+        dataset = original.get(task["task_id"])
+        if dataset is None or name not in summaries:
+            return
+        previous = dataset.get("summary") or {}
+        summary = {
+            key: previous[key]
+            for key in ("diagnostic", "reason", "tool_exit_code")
+            if key in previous
+        }
+        summary.update(summaries[name])
+        dataset["summary"] = with_terminal_progress(summary, len(task["samples"]))
+        dataset["state"] = (
+            "succeeded"
+            if summary["validity"] == "complete"
+            else ("cancelled" if data["state"] == "cancelled" else "failed")
+        )
+
+    if current is None:
+        for task in tasks:
+            project_summary(task)
+        return
+    data["current_round"] = current.number
     shards = list(
         await session.scalars(
             select(ExecutionShard)
@@ -483,21 +508,13 @@ async def project_follow_up_detail(session, run_id, data, tasks):
             .order_by(ExecutionShard.position)
         )
     )
-    original = {dataset["task_id"]: dataset for dataset in data["datasets"]}
-    data["datasets"] = [original[task["task_id"]] for task in tasks if task["task_id"] in original]
     for task in tasks:
         name = task["dataset"]
         dataset = original.get(task["task_id"])
         if dataset is None:
             continue
         if name in summaries:
-            summary = summaries[name]
-            dataset["summary"] = with_terminal_progress(summary, len(task["samples"]))
-            dataset["state"] = (
-                "succeeded"
-                if summary["validity"] == "complete"
-                else ("cancelled" if data["state"] == "cancelled" else "failed")
-            )
+            project_summary(task)
             continue
         children = [shard for shard in shards if shard.task_id == task["task_id"]]
         if not children and current.operation != "resume":
@@ -545,12 +562,14 @@ async def task_rounds(run_id: uuid.UUID, request: Request):
                 .order_by(ExecutionRound.number)
             )
         )
-        reports = {
-            report.version: str(report.id)
-            for report in await session.scalars(
-                select(EvaluationReport).where(EvaluationReport.run_id == run_id)
-            )
-        }
+        reports = {}
+        for report in await session.scalars(
+            select(EvaluationReport)
+            .where(EvaluationReport.run_id == run_id)
+            .order_by(EvaluationReport.version)
+        ):
+            if report.execution_round not in reports or report.is_current:
+                reports[report.execution_round] = str(report.id)
         shards = {}
         if rounds:
             for shard in await session.scalars(

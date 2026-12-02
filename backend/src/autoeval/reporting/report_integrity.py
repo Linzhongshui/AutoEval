@@ -80,9 +80,11 @@ async def verified_report_body(settings, report, run, snapshot, *, verify_perfor
             from autoeval.catalog.datasets import canonical_manifest
             from autoeval.reporting.task_reports import checksum, dataset_context, scored_summary
 
+            execution_round = getattr(report, "execution_round", getattr(report, "version", 1))
             if (
                 checksum(snapshot.canonical_body) != snapshot.sha256
                 or body["summary"].get("accuracy") is not None
+                or body.get("round", execution_round) != execution_round
             ):
                 return "invalid", None
             tasks = snapshot.canonical_body["inputs"]["tasks"]
@@ -99,23 +101,26 @@ async def verified_report_body(settings, report, run, snapshot, *, verify_perfor
                     or d["context"] != dataset_context(snapshot.canonical_body, task)
                 ):
                     return "invalid", None
-                if d.get("archive"):
+                archive = d.get("archive")
+                if archive:
                     raw = await asyncio.to_thread(
-                        read_manifest, settings, SimpleNamespace(**d["archive"])
+                        read_manifest, settings, SimpleNamespace(**archive)
                     )
-                    follow_up = (getattr(report, "version", None) or 1) > 1
-                    if scored_summary(
-                        canonical_manifest(raw),
-                        task,
-                        require_attempt_group=follow_up,
-                        # Replay the scoring semantics used when the immutable report was built.
-                        legacy_deepswe_scores="verifier_apply_failed_attempts" not in d["summary"],
-                    ) != d["summary"]:
-                        return "invalid", None
-                    if follow_up and (
-                        body.get("round") != report.version
-                        or not await verify_follow_up_cases(settings, d, task, raw)
+                    follow_up = archive.get("kind") == "follow_up"
+                    if (
+                        scored_summary(
+                            canonical_manifest(raw),
+                            task,
+                            require_attempt_group=follow_up,
+                            allow_partial_native=d["summary"].get("metric_conversion")
+                            == "verified_native_summary",
+                            # Replay the scoring semantics used when the immutable report was built.
+                            legacy_deepswe_scores="verifier_apply_failed_attempts" not in d["summary"],
+                        )
+                        != d["summary"]
                     ):
+                        return "invalid", None
+                    if follow_up and not await verify_follow_up_cases(settings, d, task, raw):
                         return "invalid", None
                 elif d["validity"] == "complete":
                     return "invalid", None

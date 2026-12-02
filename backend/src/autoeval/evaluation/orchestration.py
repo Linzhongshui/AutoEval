@@ -706,8 +706,12 @@ async def archive_terminal_child(
                 "validity": "failed",
                 "reason": f"Unified result validation failed ({exc}). Raw result preserved.",
             }
-        if child.payload["dataset"] == "GPQA":
+        if config.get("subcommand") == "llm_accuracy":
             summary = gpqa_report_summary(summary, unified, child.payload)
+        elif config.get("subcommand") == "harbor_agent" and "expected_cases" in summary:
+            from autoeval.reporting.task_reports import scored_summary
+
+            summary = scored_summary(canonical_manifest(unified), child.payload)
         if collected.get("tool_exit_code", 0) != 0:
             summary = {
                 **summary,
@@ -802,6 +806,10 @@ async def clean_terminal_jobs(sessions, settings, children, adapters, env_model,
 
 
 def gpqa_report_summary(summary, unified, task):
+    if summary.get("validity") != "complete" and "expected_cases" in summary:
+        from autoeval.reporting.task_reports import scored_summary
+
+        return scored_summary(canonical_manifest(unified), task)
     native = (unified.get("summary") or {}).get("datasets", [])
     accuracy = native[0].get("raw_accuracy") if len(native) == 1 else None
     scores = [c.get("score") for c in unified.get("cases", [])]

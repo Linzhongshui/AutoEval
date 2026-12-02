@@ -2,6 +2,16 @@ from urllib.parse import urlsplit
 
 from playwright.sync_api import expect
 
+FIXTURE_USER = {
+    "id": "fixture-user",
+    "provider": "local",
+    "login": "fixture",
+    "display_name": "Fixture",
+    "email": None,
+    "avatar_url": None,
+    "role": "regular",
+}
+
 
 def test_catalog_scores_and_history_actions(browser_page):
     page, url, _ = browser_page
@@ -13,22 +23,36 @@ def test_catalog_scores_and_history_actions(browser_page):
         ("zero", 2, 5, 0, "verified", "partial"),
         ("missing", 5, 5, 80, "missing", "complete"),
     ]:
-        records.append({
-            "id": key, "run_id": f"task-{key}", "task_type": "accuracy", "dataset_key": "DeepSWE",
-            "remote_model": "test-model", "evidence_status": evidence, "validity": validity,
-            "review_status": "pending", "analysis_status": "queued",
-            "created_at": "2026-11-30T00:00:00Z",
-            "summary": {
-                "successful_samples": successful, "expected_samples": expected,
-                "executed_attempts": expected, "failed_samples": expected - successful,
-                "missing_samples": 0, "accuracy": accuracy, "subset_scope": None,
-            },
-        })
+        records.append(
+            {
+                "id": key,
+                "run_id": f"task-{key}",
+                "task_type": "accuracy",
+                "dataset_key": "DeepSWE",
+                "remote_model": "test-model",
+                "evidence_status": evidence,
+                "validity": validity,
+                "review_status": "pending",
+                "analysis_status": "queued",
+                "created_at": "2026-11-30T00:00:00Z",
+                "summary": {
+                    "successful_samples": successful,
+                    "expected_samples": expected,
+                    "executed_attempts": expected,
+                    "failed_samples": expected - successful,
+                    "missing_samples": 0,
+                    "accuracy": accuracy,
+                    "subset_scope": None,
+                },
+            }
+        )
     decisions = []
 
     def respond(route):
         request = route.request
         path = urlsplit(request.url).path
+        if path.endswith("/auth/me"):
+            return route.fulfill(json={"data": FIXTURE_USER})
         if request.method == "POST":
             assert path.endswith("/reports/complete/review")
             decision = request.post_data_json["decision"]
@@ -75,3 +99,99 @@ def test_catalog_scores_and_history_actions(browser_page):
         expect(complete.locator(".badge")).to_have_text(state)
         expect(trigger).to_be_focused()
     assert decisions == ["approve", "revoke"]
+
+
+def test_native_summary_score_is_not_labeled_as_successful_samples_only(browser_page):
+    page, url, _ = browser_page
+    comparison = {
+        "status": "incomparable",
+        "baseline_key": None,
+        "baseline_version": None,
+        "baseline_value": None,
+        "baseline_unit": None,
+        "baseline_direction": None,
+        "measured_value": None,
+        "difference": None,
+    }
+    metric = {
+        "successful_samples": 112,
+        "expected_samples": 113,
+        "executed_attempts": 113,
+        "failed_samples": 1,
+        "missing_samples": 0,
+        "accuracy": 69.03,
+        "subset_scope": "full",
+        "dataset_samples": 113,
+        "validity": "partial",
+        "metric_scope": "selected_manifest",
+        "metric_conversion": "verified_native_summary",
+        "scoring_status": "succeeded",
+    }
+    record = {
+        "id": "native",
+        "run_id": "task-native",
+        "task_type": "accuracy",
+        "dataset_key": "多个数据集",
+        "remote_model": "test-model",
+        "evidence_status": "verified",
+        "validity": "partial",
+        "review_status": "pending",
+        "analysis_status": "queued",
+        "created_at": "2026-12-01T00:00:00Z",
+        "dataset_concurrency": 1,
+        "execution_origin": "real",
+        "execution_kind": "planned",
+        "gate_status": "not_applicable",
+        "sha256": "a" * 64,
+        "snapshot_sha256": "b" * 64,
+        "run_mode": "exploration",
+        "reviewed_by": None,
+        "reviewed_at": None,
+        "review_note": None,
+        "baseline_comparison": comparison,
+        "summary": {
+            "successful_samples": 112,
+            "expected_samples": 113,
+            "executed_attempts": 113,
+            "failed_samples": 1,
+            "missing_samples": 0,
+            "accuracy": None,
+            "subset_scope": "full",
+            "dataset_samples": 113,
+            "metric_scope": "selected_manifest",
+            "dataset_results": [{"dataset_key": "DeepSWE", "summary": metric}],
+        },
+        "dataset_results": [
+            {
+                "dataset_key": "DeepSWE",
+                "summary": metric,
+                "validity": "partial",
+                "evidence_status": "verified",
+                "baseline_comparison": comparison,
+            }
+        ],
+    }
+
+    def respond(route):
+        path = urlsplit(route.request.url).path
+        if path.endswith("/auth/me"):
+            return route.fulfill(json={"data": FIXTURE_USER})
+        if path.endswith("/reports/native"):
+            return route.fulfill(json={"data": record})
+        if path.endswith("/reports"):
+            return route.fulfill(json={"data": [record], "total": 1, "next_offset": None})
+        return route.fulfill(json={"data": {"evaluation_enabled": True}})
+
+    page.route("**/api/autoeval/v1/**", respond)
+    page.goto(url + "/#reports")
+    row = page.locator(".reports-table tbody tr")
+    expect(row.locator(".report-model small")).to_have_text("DeepSWE · full")
+    expect(row.locator(".report-accuracy")).to_have_text("69.03%AISBench 原生总分")
+    expect(row.locator(".report-accuracy")).not_to_contain_text("仅成功样本")
+    row.get_by_role("button", name="查看报告", exact=True).click()
+    page.get_by_role("tab", name="数据集结果", exact=True).click()
+    page.get_by_role("button", name="查看详情", exact=True).click()
+    metrics = page.locator(".report-quality-metrics")
+    expect(metrics).to_contain_text("准确率（AISBench 原生总分）")
+    expect(metrics).to_contain_text("69.03%")
+    expect(metrics).not_to_contain_text("仅成功样本")

@@ -152,6 +152,11 @@ export function EvaluationRuns({ runId = "", initialTarget = "", allowSubmit = f
   const workload = loadFields.filter(([, key]) => load?.[key] != null).map(([label, key]) =>
     <div className="case-stat" key={key}><span>{label}</span><strong>{String(load?.[key])}</strong></div>);
   const summary = detail?.report?.summary.performance as { total_requests?: number; successful_requests?: number } | undefined;
+  const datasetResults = detail?.report?.summary.dataset_results;
+  const singleDatasetAccuracy = datasetResults?.length === 1 ? datasetResults[0].summary.accuracy : null;
+  const reportAccuracy = typeof detail?.report?.summary.accuracy === "number"
+    ? detail.report.summary.accuracy
+    : typeof singleDatasetAccuracy === "number" ? singleDatasetAccuracy : null;
 
   return (
     <div className="stack evaluation-runs">
@@ -279,7 +284,7 @@ export function EvaluationRuns({ runId = "", initialTarget = "", allowSubmit = f
                   ["执行成功", detail.report?.summary.successful_samples],
                   ["执行失败", detail.report?.summary.failed_samples],
                   ["缺测样本", detail.report?.summary.missing_samples],
-                  ["判分准确率", typeof detail.report?.summary.accuracy === "number" ? `${formatScore(detail.report.summary.accuracy)}%` : "—"],
+                  ["判分准确率", reportAccuracy == null ? "—" : `${formatScore(reportAccuracy)}%`],
                   ["报告有效性", detail.report ? validityLabels[detail.report.validity] ?? "状态待确认" : "未生成"],
                 ] as const).map(([label, value]) => <div className="case-stat" key={label}>
                   <dt>{label}</dt>

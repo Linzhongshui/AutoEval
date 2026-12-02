@@ -30,7 +30,7 @@ from autoeval.infrastructure.models import EvaluationRun, RunEvent, RunSnapshot
 from autoeval.infrastructure.secrets import FileSecretStore
 from autoeval.reporting.data_workbench import development
 from autoeval.reporting.models import UnifiedArtifact
-from autoeval.reporting.unified_outputs import archive_output
+from autoeval.reporting.unified_outputs import archive_output, parse_output
 from autoeval.resources.models import TargetBinding
 from autoeval.resources.monitor_transport import SSHMonitorClient
 from autoeval.resources.ssh_executor import SSHConnection, SSHExecutor
@@ -580,8 +580,26 @@ async def execute_monitored_gpqa(run_id: str):
         scores = [row.get("score") for row in native["cases"]]
         complete = complete and all(type(v) in {int, float} and v in {0, 1} for v in scores)
         accuracy = 100 * sum(scores) / len(scores) if complete else None
+        native_summary = False
+        budget_exceeded = summary["attempt_count"] > budget["max_model_requests"]
+        if not complete and not budget_exceeded:
+            from autoeval.reporting.task_reports import native_summary_accuracy
+
+            parsed, _ = parse_output(raw, expected)
+            latest = {}
+            for case in parsed:
+                key = case["sample_id"]
+                if key not in latest or case["attempt_no"] > latest[key]["attempt_no"]:
+                    latest[key] = case
+            accuracy = native_summary_accuracy(
+                native, {"compilation": {"config": config}}, latest, summary
+            )
+            native_summary = accuracy is not None
         if complete and not math.isclose(native["total_score"] * 100, accuracy, abs_tol=0.01):
             raise ValueError("Upstream score denominator mismatch")
+        if budget_exceeded:
+            accuracy = None
+        scored = accuracy is not None
         report_summary = {
             "expected_samples": len(frozen["samples"]),
             "executed_attempts": summary["attempt_count"],
@@ -592,12 +610,17 @@ async def execute_monitored_gpqa(run_id: str):
             "subset_scope": "lite",
             "dataset_samples": 198,
             "metric_scope": "selected_manifest",
-            "scoring_status": "succeeded" if complete else "failed",
-            "budget_exceeded": summary["attempt_count"] > budget["max_model_requests"],
+            "metric_conversion": "verified_case_accuracy"
+            if scored and complete
+            else "verified_native_summary"
+            if scored and native_summary
+            else "not_verified",
+            "scoring_status": "succeeded" if scored else "failed",
+            "budget_exceeded": budget_exceeded,
         }
         validity = (
             "failed"
-            if summary["attempt_count"] > budget["max_model_requests"]
+            if budget_exceeded
             else "complete"
             if complete
             else summary["validity"]

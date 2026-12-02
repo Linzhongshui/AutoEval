@@ -339,6 +339,35 @@ def test_summary_cards_show_chinese_validity_and_preserve_zero(browser_page, val
     expect(cards.locator("dd")).to_have_text(expected)
 
 
+@pytest.mark.parametrize("scores,expected", [([69.03], "69.03%"), ([0], "0.00%"), ([69.03, 50], "—")])
+def test_summary_uses_single_native_dataset_score_without_aggregating(browser_page, scores, expected):
+    page, url, _ = browser_page
+    page.add_init_script(FIXTURE.read_text(encoding="utf-8") + f"""
+        window.detail.state = 'failed';
+        window.detail.snapshot.sample_count = 113;
+        window.detail.report.validity = 'partial';
+        window.detail.report.summary = {{
+            successful_samples: 112, failed_samples: 1, missing_samples: 0,
+            expected_samples: 113, executed_attempts: 113, accuracy: null,
+            dataset_results: {scores!r}.map((accuracy, index) => ({{
+                dataset_key: index ? 'GPQA' : 'DeepSWE',
+                summary: {{accuracy, validity: 'partial', metric_conversion: 'verified_native_summary'}}
+            }}))
+        }};
+        window.detail.datasets = {scores!r}.map((accuracy, index) => ({{
+            id: 'child-' + index, dataset: index ? 'GPQA' : 'DeepSWE', state: 'failed',
+            summary: {{accuracy, observed_cases: 113, expected_cases: 113}}
+        }}));
+    """)
+    page.goto(url + "/#run/fixture-run")
+    cards = page.get_by_label("样本与报告指标")
+    expect(cards.locator("dd").nth(4)).to_have_text(expected)
+    rows = page.get_by_role("region", name="数据集执行结果").locator("tbody tr")
+    expect(rows).to_have_count(len(scores))
+    for index, score in enumerate(scores):
+        expect(rows.nth(index).locator("td").nth(3)).to_have_text(f"{score:.2f}%")
+
+
 def test_summary_shortcuts_reset_filters_and_preserve_attempt_metadata(browser_page):
     page, url, _ = browser_page
     page.add_init_script(FIXTURE.read_text(encoding="utf-8") + """

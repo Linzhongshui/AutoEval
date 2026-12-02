@@ -2,7 +2,7 @@
 
 ## 业务约束
 
-一次任务一份正式报告（evaluation_report.run_id 保持唯一）。task-report.v2 内的 datasets 分别保存各数据集冻结参数、成绩、标准基线来源和证据引用；顶层 accuracy 为 null。原 gpqa-report.v1、planned-report.v1 继续可读。
+一次任务保留追加式报告版本，只有一份当前报告；`evaluation_report.version` 是报告版本，`execution_round` 是成绩所属的真实执行轮次。task-report.v2 内的 datasets 分别保存各数据集冻结参数、成绩、标准基线来源和证据引用；顶层 accuracy 为 null。原 gpqa-report.v1、planned-report.v1 继续可读。
 
 原始状态事件、Case 尝试、UnifiedCollection 不改写。明确执行恢复完成操作时，追加 results_recovered 事件保存旧状态和旧数据集摘要，再更新当前状态与监控投影。result_archive_revision 追加保存恢复结果，记录父归档 UUID / SHA-256、原快照哈希、恢复原因、操作者、方法版本以及每份评分源文件的 SHA-256。修订表示对同一次执行的证据恢复，不新增测评尝试。
 
@@ -28,6 +28,20 @@ python -m autoeval.reporting.recover_results RUN_UUID /protected/native-score-fi
 ```
 
 命令不启动执行器、不调用模型、不更新任务终态；从原始 raw_result 对象核对输入，先追加 AutomationBench 修订，再为任务所有数据集生成一份报告。事务失败时回滚数据库；已上传的内容寻址对象不会引用为有效报告，后续重试可复用。
+
+## AISBench 原生总分回补
+
+迁移 `0050_report_execution_round` 将报告版本与执行轮次分开，避免为首轮追加报告版本后占用未来的续跑轮次。已有报告的 `execution_round` 按原 version 回填，旧 ID、对象和核验规则不变。
+
+对于已有原始统一结果、但旧报告仅因部分 Case 失败而没有成绩的任务，可在 API 环境执行内部命令：
+
+```text
+python -m autoeval.reporting.recover_results RUN_UUID --republish-native-summary --expected-report-sha256 OLD_REPORT_SHA256 --reason "读取同次 AISBench 原生汇总，追加失败任务准确率报告"
+```
+
+该模式只接受 failed 终态、原始首轮、单数据集和 original 归档；存在后续执行轮次时拒绝回写。llm_accuracy 使用原生 `raw_accuracy`，Harbor 使用原生 `avg_score` 对应的 `total_score`，两者都必须与冻结清单、Case 分布和原生计数一致。只有 predictions 而没有可核验原生汇总时不出总分。
+
+命令追加当前报告并记录旧报告 ID/SHA、原统一结果 SHA、原因和方法版本；相同输入重复执行幂等。它不从日志或 CSV 读取人工可改写的成绩，不启动执行器、适配器或模型，不新增 Case 尝试，也不改变失败状态、partial validity、异常 Case 空分、榜单或有效历史审批规则。
 
 ## 查询和页面
 

@@ -7,13 +7,20 @@ import asyncio
 import copy
 import hashlib
 import json
+import math
 import uuid
 from collections import Counter
+from types import SimpleNamespace
 
 from sqlalchemy import select
 
 from autoeval.catalog.datasets import canonical_manifest, read_manifest, write_manifest
-from autoeval.evaluation.models import DatasetExecution, EvaluationReport, ResultArchiveRevision
+from autoeval.evaluation.models import (
+    DatasetExecution,
+    EvaluationReport,
+    ExecutionRound,
+    ResultArchiveRevision,
+)
 from autoeval.evaluation.sample_progress import report_summary, with_terminal_progress
 from autoeval.infrastructure.models import EvaluationRun, RunSnapshot
 from autoeval.reporting.models import UnifiedCollection
@@ -49,7 +56,114 @@ def dataset_context(frozen, task):
     return value
 
 
-def scored_summary(raw, task, *, require_attempt_group=False, legacy_deepswe_scores=False):
+def _number_in_range(value, minimum, maximum):
+    return type(value) in (int, float) and math.isfinite(value) and minimum <= value <= maximum
+
+
+def _valid_native_cases(latest, *, binary):
+    for case in latest.values():
+        score = case["score"]
+        if case["status"] == "success":
+            if not _number_in_range(score, 0, 1) or (binary and score not in (0, 1)):
+                return False
+        elif score is not None:
+            return False
+    return True
+
+
+def native_summary_accuracy(body, task, latest, summary, *, require_attempt_group=False):
+    """Return a native score only when it covers the exact frozen manifest."""
+    expected = summary.get("expected_cases")
+    if (
+        require_attempt_group
+        or summary.get("validity") != "partial"
+        or summary.get("score_source") != "ais_bench_results_json"
+        or body.get("tool") != "ais_bench"
+        or body.get("subcommand") != task["compilation"]["config"].get("subcommand")
+        or type(expected) is not int
+        or expected <= 0
+        or summary.get("observed_cases") != expected
+        or summary.get("missing_cases") != 0
+        or summary.get("attempt_count") != expected
+        or len(latest) != expected
+    ):
+        return None
+    native = body.get("summary")
+    if not isinstance(native, dict):
+        return None
+    command = body["subcommand"]
+    if command == "llm_accuracy":
+        datasets = native.get("datasets")
+        if not isinstance(datasets, list) or len(datasets) != 1:
+            return None
+        dataset = datasets[0]
+        if (
+            not isinstance(dataset, dict)
+            or any(
+                type(dataset.get(key)) is not int or dataset[key] != expected
+                for key in ("total_count", "case_count")
+            )
+            or type(dataset.get("failed_count")) is not int
+            or dataset["failed_count"] != summary["failed_cases"]
+            or not _valid_native_cases(latest, binary=True)
+        ):
+            return None
+        accuracy = dataset.get("raw_accuracy")
+        if not _number_in_range(accuracy, 0, 100):
+            return None
+        correct = sum(case["score"] for case in latest.values() if case["status"] == "success")
+        if not math.isclose(accuracy, 100 * correct / expected, rel_tol=0, abs_tol=1e-8):
+            return None
+        return accuracy
+    if command != "harbor_agent" or not _valid_native_cases(latest, binary=False):
+        return None
+    total = body.get("total_score")
+    trials = native.get("n_total_trials")
+    errors = native.get("n_errors")
+    distribution = native.get("reward_distribution")
+    if (
+        not _number_in_range(total, 0, 1)
+        or type(trials) is not int
+        or trials != expected
+        or type(errors) is not int
+        or errors != summary["failed_cases"]
+        or (
+            native.get("total_count") is not None
+            and (type(native.get("total_count")) is not int or native["total_count"] != expected)
+        )
+        or not isinstance(distribution, list)
+    ):
+        return None
+    rewards = {}
+    for item in distribution:
+        if not isinstance(item, dict):
+            return None
+        score, count = item.get("score"), item.get("count")
+        if (
+            not _number_in_range(score, 0, 1)
+            or type(count) is not int
+            or count <= 0
+            or score in rewards
+        ):
+            return None
+        rewards[score] = count
+    observed = Counter(case["score"] for case in latest.values() if case["status"] == "success")
+    if dict(observed) != rewards or sum(rewards.values()) + errors != expected:
+        return None
+    reward_sum = sum(score * count for score, count in rewards.items())
+    if not math.isclose(total, round(reward_sum / expected, 4), rel_tol=0, abs_tol=1e-9):
+        return None
+    return total * 100
+
+
+def scored_summary(
+    raw,
+    task,
+    *,
+    require_attempt_group=False,
+    legacy_deepswe_scores=False,
+    allow_partial_native=True,
+):
     cases, summary = parse_output(
         raw,
         {task["dataset"]: [s["sample_id"] for s in task["samples"]]},
@@ -88,10 +202,18 @@ def scored_summary(raw, task, *, require_attempt_group=False, legacy_deepswe_sco
     verified = summary["validity"] == "complete" and all(
         type(v) in (int, float) and v in (0, 1) for v in scores
     )
+    native_accuracy = (
+        native_summary_accuracy(
+            json.loads(raw), task, latest, summary, require_attempt_group=require_attempt_group
+        )
+        if allow_partial_native and not verified
+        else None
+    )
+    scored = verified or native_accuracy is not None
     return {
         **summary,
-        "accuracy": sum(scores) / len(scores) * 100 if verified else None,
-        "scoring_status": "succeeded" if verified else "failed",
+        "accuracy": sum(scores) / len(scores) * 100 if verified else native_accuracy,
+        "scoring_status": "succeeded" if scored else "failed",
         "subset_scope": task["subset_scope"],
         "dataset_samples": task.get("dataset_samples"),
         "expected_samples": summary["expected_cases"],
@@ -100,7 +222,11 @@ def scored_summary(raw, task, *, require_attempt_group=False, legacy_deepswe_sco
         "failed_samples": summary["failed_cases"],
         "missing_samples": summary["missing_cases"],
         "metric_scope": "selected_manifest",
-        "metric_conversion": metric_conversion if verified else "not_verified",
+        "metric_conversion": metric_conversion
+        if verified
+        else "verified_native_summary"
+        if scored
+        else "not_verified",
     }
 
 
@@ -368,6 +494,7 @@ async def publish_task_report(session, settings, run_id, *, revision_ids=()):
     row = EvaluationReport(
         run_id=run_id,
         validity=body["validity"],
+        execution_round=1,
         snapshot_sha256=snapshot.sha256,
         summary=summary,
         object_key=key,
@@ -379,8 +506,10 @@ async def publish_task_report(session, settings, run_id, *, revision_ids=()):
     return row
 
 
-async def publish_follow_up_report(session, settings, run_id, round_number, snapshot, body):
-    """Publish verified report bytes and switch the task's current version atomically."""
+async def publish_follow_up_report(
+    session, settings, run_id, round_number, snapshot, body, *, allow_same_round=False
+):
+    """Append a report version while retaining its actual execution round."""
     await session.get_one(EvaluationRun, run_id, with_for_update=True)
     body = {
         **body,
@@ -391,26 +520,27 @@ async def publish_follow_up_report(session, settings, run_id, round_number, snap
         "round": round_number,
     }
     report_digest = checksum(body)
-    current = await session.scalar(
-        select(EvaluationReport).where(
-            EvaluationReport.run_id == run_id, EvaluationReport.is_current
-        )
+    reports = list(
+        await session.scalars(select(EvaluationReport).where(EvaluationReport.run_id == run_id))
     )
-    existing = await session.scalar(
-        select(EvaluationReport).where(
-            EvaluationReport.run_id == run_id, EvaluationReport.version == round_number
-        )
-    )
+    current = next((row for row in reports if row.is_current), None)
+    existing = None
+    if not allow_same_round:
+        existing = next((row for row in reports if row.execution_round == round_number), None)
     if existing is not None:
         if existing.sha256 != report_digest:
             raise ValueError("Follow-up report conflicts with the existing round version")
         await asyncio.to_thread(read_manifest, settings, existing)
         return existing
-    if current is not None and current.version >= round_number:
+    if current is not None and (
+        current.execution_round > round_number
+        or (current.execution_round == round_number and not allow_same_round)
+    ):
         raise ValueError("A later report version is already current")
     report = EvaluationReport(
         run_id=run_id,
-        version=round_number,
+        version=max(round_number, max((row.version for row in reports), default=0) + 1),
+        execution_round=round_number,
         is_current=True,
         validity=body["validity"],
         snapshot_sha256=snapshot.sha256,
@@ -427,6 +557,110 @@ async def publish_follow_up_report(session, settings, run_id, round_number, snap
     session.add(report)
     await session.flush()
     return report
+
+
+async def republish_native_summary(session, settings, run_id, *, expected_report_sha256, reason):
+    """Append a native-score interpretation without changing execution evidence."""
+    if not reason.strip() or not expected_report_sha256:
+        raise ValueError("Recovery reason and expected report SHA-256 required")
+    run = await session.get(EvaluationRun, run_id, with_for_update=True)
+    if run is None or run.state != "failed":
+        raise ValueError("Only a failed terminal task can be republished")
+    snapshot = await session.scalar(select(RunSnapshot).where(RunSnapshot.run_id == run_id))
+    if snapshot is None or checksum(snapshot.canonical_body) != snapshot.sha256:
+        raise ValueError("Run snapshot hash mismatch")
+    later_round = await session.scalar(
+        select(ExecutionRound.id)
+        .where(ExecutionRound.run_id == run_id, ExecutionRound.number > 1)
+        .limit(1)
+    )
+    if later_round is not None:
+        raise ValueError("Cannot republish an original score after later execution rounds")
+    reports = list(
+        await session.scalars(
+            select(EvaluationReport)
+            .where(EvaluationReport.run_id == run_id)
+            .order_by(EvaluationReport.version)
+        )
+    )
+    source = next((row for row in reports if row.sha256 == expected_report_sha256), None)
+    current = next((row for row in reports if row.is_current), None)
+    if source is None or current is None or source.version != 1 or source.execution_round != 1:
+        raise ValueError("Expected original report is not available")
+    original = await asyncio.to_thread(read_manifest, settings, source)
+    tasks = snapshot.canonical_body["inputs"]["tasks"]
+    datasets = original.get("datasets", [])
+    if (
+        original.get("schema_version") != "task-report.v2"
+        or original.get("run_id") != str(run_id)
+        or original.get("snapshot_sha256") != snapshot.sha256
+        or source.summary != original.get("summary")
+        or len(tasks) != 1
+        or len(datasets) != 1
+        or datasets[0]["dataset_key"] != tasks[0]["dataset"]
+        or datasets[0]["summary"].get("accuracy") is not None
+        or datasets[0]["context"] != dataset_context(snapshot.canonical_body, tasks[0])
+    ):
+        raise ValueError("Original report does not match the frozen task")
+    archive = datasets[0].get("archive") or {}
+    if archive.get("kind") != "original":
+        raise ValueError("Native-summary republish requires the original result archive")
+    raw = await asyncio.to_thread(read_manifest, settings, SimpleNamespace(**archive))
+    summary = scored_summary(
+        canonical_manifest(raw),
+        tasks[0],
+        legacy_deepswe_scores="verifier_apply_failed_attempts" not in datasets[0]["summary"],
+    )
+    if summary["accuracy"] is None or summary["metric_conversion"] != "verified_native_summary":
+        raise ValueError("No verified AISBench native summary is available")
+    section = {**datasets[0], "summary": summary, "validity": summary["validity"]}
+    aggregate = {
+        "accuracy": None,
+        "dataset_count": 1,
+        "scoring_status": "succeeded" if summary["validity"] == "complete" else "partial",
+        "dataset_results": [{"dataset_key": section["dataset_key"], "summary": summary}],
+    }
+    for key in (
+        "expected_samples",
+        "executed_attempts",
+        "successful_samples",
+        "failed_samples",
+        "missing_samples",
+    ):
+        aggregate[key] = summary[key]
+    body = {
+        "schema_version": "task-report.v2",
+        "run_id": str(run_id),
+        "snapshot_sha256": snapshot.sha256,
+        "execution_origin": snapshot.canonical_body["execution_origin"],
+        "validity": "complete" if summary["validity"] == "complete" else "partial",
+        "summary": aggregate,
+        "datasets": [section],
+        "historical_task_state": original.get("historical_task_state", run.state),
+        "round": 1,
+        "report_revision": {
+            "method": "native-summary-republish.v1",
+            "reason": reason,
+            "previous_report_id": str(source.id),
+            "previous_report_sha256": source.sha256,
+            "source_result_sha256": archive["sha256"],
+        },
+    }
+    if current.id != source.id:
+        existing = await asyncio.to_thread(read_manifest, settings, current)
+        if current.execution_round != 1 or existing != body:
+            raise ValueError("A different current report is already published")
+        return source, current
+    report = await publish_follow_up_report(
+        session,
+        settings,
+        run_id,
+        1,
+        snapshot,
+        body,
+        allow_same_round=True,
+    )
+    return source, report
 
 
 async def apply_recovered_state(session, settings, report):

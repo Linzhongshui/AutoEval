@@ -78,7 +78,7 @@ def native_summary_accuracy(body, task, cases, summary):
         summary.get("validity") != "partial"
         or summary.get("score_source") != "ais_bench_results_json"
         or body.get("tool") != "ais_bench"
-        or body.get("subcommand") != task["compilation"]["config"].get("subcommand")
+        or body.get("subcommand") != task.get("compilation", {}).get("config", {}).get("subcommand")
         or type(expected) is not int
         or expected <= 0
         or summary.get("observed_cases") != expected
@@ -183,7 +183,7 @@ def scored_summary(
             latest[case["sample_id"]] = case
     scores = [c["score"] for c in latest.values()]
     metric_conversion = "verified_case_accuracy"
-    harbor = task["compilation"]["config"].get("subcommand") == "harbor_agent"
+    harbor = task.get("compilation", {}).get("config", {}).get("subcommand") == "harbor_agent"
     required = task.get("attempts", 1)
     multi_trial = (
         harbor

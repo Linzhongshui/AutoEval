@@ -1,6 +1,7 @@
 import copy
 import json
 import uuid
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -58,6 +59,64 @@ def inputs():
         }
     }
     return task, original, native
+
+
+def deep_swe():
+    body = json.loads(
+        (Path(__file__).parent / "fixtures/unified_outputs/deepswe.json").read_bytes()
+    )
+    task = {
+        "task_id": "DeepSWE",
+        "dataset": "DeepSWE",
+        "samples": [{"sample_id": case["case_id"]} for case in body["cases"]],
+        "compilation": {"config": {"subcommand": "harbor_agent", "params": {}}},
+        "manifest_id": "m",
+        "manifest_sha256": "a" * 64,
+        "compilation_id": "c",
+        "tool": {"revision": "pinned"},
+        "subset_scope": "full",
+        "concurrency": 12,
+        "dataset_samples": 113,
+        "attempts": 1,
+    }
+    return body, task
+
+
+def llm_partial(dataset="GPQA"):
+    body = json.loads((Path(__file__).parent / "fixtures/unified_outputs/gpqa.json").read_bytes())
+    body["cases"] = body["cases"][:3]
+    for index, case in enumerate(body["cases"]):
+        case.update(
+            case_id=str(index),
+            dataset=dataset,
+            status="failed" if index == 2 else "success",
+            score=None if index == 2 else float(1 - index),
+        )
+    body.update(case_count=3, total_score=0.3333)
+    body["summary"]["datasets"] = [
+        {
+            "dataset": dataset,
+            "raw_accuracy": 100 / 3,
+            "total_count": 3,
+            "case_count": 3,
+            "failed_count": 1,
+        }
+    ]
+    task = {
+        "task_id": dataset,
+        "dataset": dataset,
+        "samples": [{"sample_id": str(index)} for index in range(3)],
+        "compilation": {"config": {"subcommand": "llm_accuracy", "params": {}}},
+        "manifest_id": "m",
+        "manifest_sha256": "a" * 64,
+        "compilation_id": "c",
+        "tool": {"revision": "pinned"},
+        "subset_scope": "lite",
+        "concurrency": 1,
+        "dataset_samples": 198,
+        "attempts": 1,
+    }
+    return body, task
 
 
 def test_follow_up_requires_all_frozen_attempts():
@@ -208,6 +267,304 @@ async def test_deepswe_report_verification_replays_published_scoring(monkeypatch
         lambda settings, row: {"report": body, "dataset": result}[row.object_key],
     )
     assert await report_evidence_status(None, report, run, snap) == "verified"
+
+
+def test_deepswe_partial_uses_verified_native_total_and_preserves_legacy_summary():
+    body, task = deep_swe()
+    raw = canonical_manifest(body)
+    summary = tr.scored_summary(raw, task)
+    assert summary["accuracy"] == pytest.approx(69.91)
+    assert summary["validity"] == "partial"
+    assert summary["scoring_status"] == "succeeded"
+    assert summary["metric_scope"] == "selected_manifest"
+    assert summary["metric_conversion"] == "verified_native_summary"
+    assert summary["failed_samples"] == 1 and summary["missing_samples"] == 0
+    assert next(case for case in body["cases"] if case["status"] == "failed")["score"] is None
+    assert tr.scored_summary(raw, task, allow_partial_native=False)["accuracy"] is None
+
+    screenshot = copy.deepcopy(body)
+    changed = next(case for case in screenshot["cases"] if case["score"] == 1)
+    changed["score"] = 0.0
+    screenshot["total_score"] = 0.6903
+    screenshot["summary"]["reward_distribution"] = [
+        {"score": 1.0, "count": 78},
+        {"score": 0.0, "count": 34},
+    ]
+    assert tr.scored_summary(canonical_manifest(screenshot), task)["accuracy"] == pytest.approx(
+        69.03
+    )
+
+    zero = copy.deepcopy(body)
+    for case in zero["cases"]:
+        if case["status"] == "success":
+            case["score"] = 0.0
+    zero["total_score"] = 0.0
+    zero["summary"]["reward_distribution"] = [{"score": 0.0, "count": 112}]
+    assert tr.scored_summary(canonical_manifest(zero), task)["accuracy"] == 0
+
+    mismatch = copy.deepcopy(body)
+    mismatch["summary"]["n_errors"] = 0
+    assert tr.scored_summary(canonical_manifest(mismatch), task)["accuracy"] is None
+
+
+def test_harbor_native_summary_requires_every_frozen_trial():
+    body, task = deep_swe()
+    task["attempts"] = 2
+    assert tr.scored_summary(canonical_manifest(body), task)["accuracy"] is None
+
+    # The second trial succeeds even for the sample whose first trial failed.
+    second = [{**case, "attempt": 2, "status": "success", "score": 1} for case in body["cases"]]
+    body["cases"].extend(second)
+    body["case_count"] = 226
+    body["summary"].update(total_count=226, n_total_trials=226)
+    body["summary"]["reward_distribution"][0]["count"] += 113
+    body["total_score"] = round(192 / 226, 4)
+    summary = tr.scored_summary(canonical_manifest(body), task)
+    assert summary["metric_conversion"] == "verified_native_summary"
+    assert summary["accuracy"] == pytest.approx(body["total_score"] * 100)
+    assert summary["validity"] == "partial"
+
+    # The aggregate still balances when one sample gets its neighbour's trial.
+    second[0].update(case_id=second[1]["case_id"], attempt=3)
+    assert tr.scored_summary(canonical_manifest(body), task)["accuracy"] is None
+
+
+@pytest.mark.parametrize("dataset", ["GPQA", "MMMU-Pro"])
+def test_llm_partial_uses_native_full_manifest_denominator(dataset):
+    body, task = llm_partial(dataset)
+    raw = canonical_manifest(body)
+    summary = tr.scored_summary(raw, task)
+    assert summary["accuracy"] == pytest.approx(100 / 3)
+    assert summary["metric_conversion"] == "verified_native_summary"
+    assert summary["failed_samples"] == 1
+    assert tr.scored_summary(raw, task, allow_partial_native=False)["accuracy"] is None
+
+    zero = copy.deepcopy(body)
+    zero["cases"][0]["score"] = 0
+    zero["cases"][1]["score"] = 0
+    zero["total_score"] = 0
+    zero["summary"]["datasets"][0]["raw_accuracy"] = 0
+    assert tr.scored_summary(canonical_manifest(zero), task)["accuracy"] == 0
+
+
+@pytest.mark.parametrize(
+    "problem",
+    [
+        "raw",
+        "count",
+        "source",
+        "missing",
+        "failed_score",
+        "success_without_score",
+        "total_score_only",
+        "all_failed",
+    ],
+)
+def test_native_summary_rejects_unverified_partial_results(problem):
+    body, task = llm_partial()
+    if problem == "raw":
+        body["summary"]["datasets"][0]["raw_accuracy"] = 100
+    elif problem == "count":
+        body["summary"]["datasets"][0]["total_count"] = 2
+    elif problem == "source":
+        body["score_source"] = "aisbench_native_prediction_scoring"
+    elif problem == "missing":
+        body["cases"].pop()
+        body["case_count"] = 2
+    elif problem == "failed_score":
+        body["cases"][2]["score"] = 0
+    elif problem == "success_without_score":
+        body["cases"][0]["score"] = None
+    elif problem == "total_score_only":
+        body["summary"] = {}
+    elif problem == "all_failed":
+        for case in body["cases"]:
+            case.update(status="failed", score=None)
+        body["summary"]["datasets"][0].update(raw_accuracy=0, failed_count=3)
+        body["total_score"] = 0
+    summary = tr.scored_summary(canonical_manifest(body), task)
+    assert summary["accuracy"] is None
+    assert summary["scoring_status"] == "failed"
+
+
+async def test_native_summary_republish_preserves_history_rounds_and_integrity(monkeypatch):
+    from unittest.mock import MagicMock
+
+    from autoeval.evaluation import resume_finish
+    from autoeval.reporting import follow_up_reports
+
+    body, task = deep_swe()
+    frozen = {
+        "remote_model": "model",
+        "execution_origin": "real",
+        "inputs": {"tasks": [task]},
+    }
+    snap = SimpleNamespace(canonical_body=frozen, sha256=tr.checksum(frozen))
+    archive = {
+        "id": str(uuid.uuid4()),
+        "object_key": "deep",
+        "sha256": tr.checksum(body),
+        "kind": "original",
+    }
+
+    def report_body(summary):
+        section = {
+            "dataset_key": task["dataset"],
+            "summary": summary,
+            "validity": summary["validity"],
+            "context": tr.dataset_context(frozen, task),
+            "archive": archive,
+            "provenance": None,
+        }
+        aggregate = {
+            "accuracy": None,
+            "dataset_count": 1,
+            "scoring_status": "partial",
+            "dataset_results": [{"dataset_key": task["dataset"], "summary": summary}],
+        }
+        for key in (
+            "expected_samples",
+            "executed_attempts",
+            "successful_samples",
+            "failed_samples",
+            "missing_samples",
+        ):
+            aggregate[key] = summary[key]
+        return {
+            "schema_version": "task-report.v2",
+            "run_id": str(run.id),
+            "snapshot_sha256": snap.sha256,
+            "execution_origin": "real",
+            "validity": "partial",
+            "summary": aggregate,
+            "datasets": [section],
+            "historical_task_state": "failed",
+        }
+
+    run = SimpleNamespace(id=uuid.uuid4(), state="failed")
+    old_body = report_body(
+        tr.scored_summary(canonical_manifest(body), task, allow_partial_native=False)
+    )
+    source = SimpleNamespace(
+        id=uuid.uuid4(),
+        version=1,
+        execution_round=1,
+        is_current=True,
+        validity="partial",
+        snapshot_sha256=snap.sha256,
+        summary=old_body["summary"],
+        object_key="legacy",
+        sha256=tr.checksum(old_body),
+        execution_origin="real",
+    )
+    objects = {"legacy": old_body, "deep": body}
+    reports = [source]
+    session = SimpleNamespace(
+        get=AsyncMock(return_value=run),
+        get_one=AsyncMock(return_value=run),
+        scalar=AsyncMock(side_effect=[snap, None]),
+        scalars=AsyncMock(side_effect=[reports, reports]),
+        add=reports.append,
+        flush=AsyncMock(),
+    )
+    monkeypatch.setattr(tr, "read_manifest", lambda settings, row: objects[row.object_key])
+    monkeypatch.setattr(
+        tr,
+        "write_manifest",
+        lambda settings, key, raw: objects.__setitem__(key, json.loads(raw)),
+    )
+    previous, report = await tr.republish_native_summary(
+        session,
+        None,
+        run.id,
+        expected_report_sha256=source.sha256,
+        reason="Read the pinned AISBench native summary",
+    )
+    assert previous is source and not source.is_current and report.is_current
+    assert report.version == 2 and report.execution_round == 1
+    assert report.summary["accuracy"] is None
+    assert report.summary["dataset_results"][0]["summary"]["accuracy"] == pytest.approx(69.91)
+    assert report.summary["failed_samples"] == 1 and run.state == "failed"
+    assert len(body["cases"]) == body["case_count"] == 113
+    assert next(case for case in body["cases"] if case["status"] == "failed")["score"] is None
+
+    monkeypatch.setattr(
+        "autoeval.reporting.report_integrity.read_manifest",
+        lambda settings, row: objects[row.object_key],
+    )
+    assert await report_evidence_status(None, source, run, snap) == "verified"
+    assert await report_evidence_status(None, report, run, snap) == "verified"
+
+    session.scalar = AsyncMock(side_effect=[snap, None])
+    session.scalars = AsyncMock(return_value=reports)
+    previous_again, again = await tr.republish_native_summary(
+        session,
+        None,
+        run.id,
+        expected_report_sha256=source.sha256,
+        reason="Read the pinned AISBench native summary",
+    )
+    assert previous_again is source and again is report and len(reports) == 2
+
+    # Run the ordinary case-retry finalizer against the republished first round.
+    shard_id = uuid.uuid4()
+    records = []
+
+    def add_record(case, attempt, collection=None):
+        key = f"case/{case['case_id']}/{attempt}"
+        evidence = {
+            "schema_version": "unified-case.v1",
+            "dataset_key": task["dataset"],
+            "sample_id": case["case_id"],
+            "attempt_no": attempt,
+            "raw": case,
+        }
+        objects[key] = evidence
+        records.append(
+            SimpleNamespace(
+                id=uuid.uuid4(),
+                dataset_key=task["dataset"],
+                sample_id=case["case_id"],
+                attempt_no=attempt,
+                state=case["status"],
+                object_key=key,
+                sha256=tr.checksum(evidence),
+                tool_metadata={"execution_collection_key": collection},
+            )
+        )
+
+    for case in body["cases"]:
+        add_record(case, 1)
+    failed = next(case for case in body["cases"] if case["status"] == "failed")
+    add_record({**failed, "status": "success", "score": 1}, 2, f"round-shard:{shard_id}")
+    child = SimpleNamespace(
+        id=shard_id,
+        state="succeeded",
+        summary={"validity": "complete"},
+        payload={"dataset": task["dataset"], "samples": [{"sample_id": failed["case_id"]}]},
+    )
+    retry = SimpleNamespace(id=uuid.uuid4(), number=2, operation="case_retry", state="running")
+    run.cancel_requested_at = None
+    db = MagicMock()
+    db.__aenter__.return_value = db
+    db.get_one = AsyncMock(return_value=run)
+    db.scalar = AsyncMock(side_effect=[retry, snap, report])
+    db.scalars = AsyncMock(side_effect=[records, reports])
+    db.flush = AsyncMock()
+    db.add.side_effect = reports.append
+    monkeypatch.setattr(follow_up_reports, "read_manifest", tr.read_manifest)
+    monkeypatch.setattr(follow_up_reports, "write_manifest", tr.write_manifest)
+    monkeypatch.setattr(resume_finish, "advance_run", AsyncMock())
+    await resume_finish.finish_round(lambda: db, None, run.id, retry.id, frozen, [child], False)
+    later = reports[-1]
+    assert retry.state == "completed"
+    assert later.version == 3 and later.execution_round == 2
+    assert later.is_current and not report.is_current
+    index = objects[later.object_key]["datasets"][0]["case_index"]
+    inherited = {entry["sample_id"]: entry["attempts"][0]["id"] for entry in index}
+    assert inherited == {record.sample_id: str(record.id) for record in records}
+    assert all(len(entry["attempts"]) == 1 for entry in index)
+    assert await report_evidence_status(None, later, run, snap) == "verified"
 
 
 async def test_postgres_append_only_recovery(monkeypatch):

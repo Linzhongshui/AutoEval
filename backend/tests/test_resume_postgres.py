@@ -654,7 +654,12 @@ async def test_cancelled_scope_and_conflicting_confirmations(
                     latest = (await client.get(f"{base}/report")).json()["data"]
                     detail = (await client.get(base)).json()["data"]
                     assert detail["current_round"] == number
-                    assert detail["datasets"][0]["summary"] == latest["datasets"][0]["summary"]
+                    summary = dict(detail["datasets"][0]["summary"])
+                    assert summary.pop("progress") == {
+                        "source": "archived_case_executions", "snapshot_kind": "final",
+                        "finish_count": 10, "total_count": 10,
+                    }
+                    assert summary == latest["datasets"][0]["summary"]
                     result = latest["datasets"][0]
                     assert result["summary"]["accuracy"] == expected_accuracy
                     assert result["summary"]["failed_samples"] == int(later_retry_failed)

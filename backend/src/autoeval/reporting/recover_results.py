@@ -2,6 +2,9 @@
 
 Run in the API environment with a protected JSON mapping trial -> native file text:
 python -m autoeval.reporting.recover_results RUN_UUID NATIVE_JSON --reason TEXT
+
+Republish an existing AISBench native summary without new execution or model calls:
+python -m autoeval.reporting.recover_results RUN_UUID --republish-native-summary --expected-report-sha256 SHA256 --reason TEXT
 """
 
 import argparse
@@ -20,6 +23,7 @@ from autoeval.planning.models import PlanningArtifact
 from autoeval.reporting.task_reports import (
     archive_revision,
     publish_task_report,
+    republish_native_summary,
     restore_native_scores,
 )
 
@@ -82,9 +86,50 @@ async def recover(args):
         await engine.dispose()
 
 
+async def republish(args):
+    settings = get_settings()
+    engine, sessions = create_database(settings)
+    try:
+        async with sessions() as session, session.begin():
+            previous, report = await republish_native_summary(
+                session,
+                settings,
+                uuid.UUID(args.run_id),
+                expected_report_sha256=args.expected_report_sha256,
+                reason=args.reason,
+            )
+            print(
+                json.dumps(
+                    {
+                        "previous_report_id": str(previous.id),
+                        "previous_report_sha256": previous.sha256,
+                        "report_id": str(report.id),
+                        "report_sha256": report.sha256,
+                        "report_version": report.version,
+                        "execution_round": report.execution_round,
+                        "summary": report.summary["dataset_results"][0]["summary"],
+                    }
+                )
+            )
+    finally:
+        await engine.dispose()
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run_id")
-    parser.add_argument("native_json")
+    parser.add_argument("native_json", nargs="?")
     parser.add_argument("--reason", required=True)
-    asyncio.run(recover(parser.parse_args()))
+    parser.add_argument("--republish-native-summary", action="store_true")
+    parser.add_argument("--expected-report-sha256")
+    args = parser.parse_args()
+    if args.republish_native_summary:
+        if args.native_json is not None or not args.expected_report_sha256:
+            parser.error("Native-summary republish requires only RUN_UUID and the old report SHA")
+        asyncio.run(republish(args))
+    else:
+        if args.native_json is None or args.expected_report_sha256:
+            parser.error(
+                "Native evidence recovery requires NATIVE_JSON without report republish flags"
+            )
+        asyncio.run(recover(args))

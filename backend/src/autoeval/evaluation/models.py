@@ -14,6 +14,7 @@ class EvaluationReport(Record, Base):
     __tablename__ = "evaluation_report"
     run_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("evaluation_run.id", ondelete="RESTRICT"))
     version: Mapped[int] = mapped_column(server_default="1")
+    execution_round: Mapped[int] = mapped_column(server_default="1")
     is_current: Mapped[bool] = mapped_column(server_default=text("true"))
     validity: Mapped[str] = mapped_column(String(24))
     snapshot_sha256: Mapped[str] = mapped_column(String(64))

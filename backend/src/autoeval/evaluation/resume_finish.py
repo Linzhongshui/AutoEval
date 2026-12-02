@@ -103,7 +103,7 @@ async def inherit_untouched(session, settings, run_id, records, by_id, selected)
             EvaluationReport.run_id == run_id, EvaluationReport.is_current
         )
     )
-    if previous is not None and previous.version > 1:
+    if previous is not None and previous.execution_round > 1:
         body = await asyncio.to_thread(read_manifest, settings, previous)
         for dataset in body["datasets"]:
             for case in dataset["case_index"]:

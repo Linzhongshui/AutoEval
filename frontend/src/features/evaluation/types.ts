@@ -62,13 +62,29 @@ export type RunSnapshot = {
 
 export type JobEnvironment = components["schemas"]["JobEnvironmentView"];
 
+export type ReportMetricSummary = Record<string, unknown> & {
+  accuracy?: number | null;
+  metric_scope?: string;
+  metric_conversion?: string;
+  successful_samples?: number;
+  expected_samples?: number;
+  executed_attempts?: number;
+  failed_samples?: number;
+  missing_samples?: number;
+};
+
+export type ReportDatasetResult = {
+  dataset_key: string;
+  summary: ReportMetricSummary;
+};
+
 export type DatasetResult = {
   selected_cases?: number | null;
   execution_environment?: { resource_id: string; host?: string | null; tool: string; revision: string; container_id: string | null; state: string; host_output_path?: string | null } | null;
   id: string;
   dataset: string;
   state: string;
-  summary?: Record<string, unknown> | null;
+  summary?: ReportMetricSummary | null;
   actual_duration_sec?: number | null;
 };
 
@@ -86,5 +102,9 @@ export type RunDetail = Pick<Run, "id" | "state" | "created_at"> & {
   snapshot: RunSnapshot | null;
   execution_unresolved: boolean;
   cleanup: { state: string; attempt_count: number; last_error_code: string | null };
-  report: null | { id: string; validity: string; summary: Record<string, unknown> };
+  report: null | {
+    id: string;
+    validity: string;
+    summary: ReportMetricSummary & { dataset_results?: ReportDatasetResult[] };
+  };
 };

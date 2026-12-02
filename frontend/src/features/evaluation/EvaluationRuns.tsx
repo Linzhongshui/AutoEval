@@ -16,6 +16,7 @@ import { useDefaultConfig, useOptions } from "./hooks";
 import { useExplorationSubmission } from "./submitIntent";
 import { usePolling } from "../../shared/hooks/usePolling";
 import { cleanupStatus, datasetStatus, taskStatus, toneClass, validityLabels } from "../../shared/status";
+import type { Report } from "../reporting/ReportView";
 import { CaseHistory } from "../reporting/CaseHistory";
 import { FollowUpConfirmation, type CaseTarget } from "./FollowUpConfirmation";
 import { ExecutionRounds } from "./ExecutionRounds";
@@ -152,6 +153,25 @@ export function EvaluationRuns({ runId = "", initialTarget = "", allowSubmit = f
   const workload = loadFields.filter(([, key]) => load?.[key] != null).map(([label, key]) =>
     <div className="case-stat" key={key}><span>{label}</span><strong>{String(load?.[key])}</strong></div>);
   const summary = detail?.report?.summary.performance as { total_requests?: number; successful_requests?: number } | undefined;
+  const reportId = !performanceTask && detail?.id === runId ? detail.report?.id : undefined;
+  const [scoreReport, setScoreReport] = useState<Report | null>(null);
+  useEffect(() => {
+    setScoreReport(null);
+    if (!reportId) return;
+    const controller = new AbortController();
+    apiGet<Report>(`/reports/${encodeURIComponent(reportId)}`, controller.signal)
+      .then(report => {
+        if (!controller.signal.aborted && report.evidence_status === "verified") setScoreReport(report);
+      })
+      .catch(() => {}); // Evidence unavailable: leave the score empty.
+    return () => controller.abort();
+  }, [reportId, runId]);
+  const verified = scoreReport?.id === reportId && scoreReport?.run_id === runId ? scoreReport : null;
+  const datasetResults = verified?.dataset_results;
+  const singleDatasetAccuracy = datasetResults?.length === 1 && datasetResults[0].evidence_status === "verified" ? datasetResults[0].summary.accuracy : null;
+  const reportAccuracy = typeof verified?.summary.accuracy === "number"
+    ? verified.summary.accuracy
+    : typeof singleDatasetAccuracy === "number" ? singleDatasetAccuracy : null;
 
   return (
     <div className="stack evaluation-runs">
@@ -279,7 +299,7 @@ export function EvaluationRuns({ runId = "", initialTarget = "", allowSubmit = f
                   ["执行成功", detail.report?.summary.successful_samples],
                   ["执行失败", detail.report?.summary.failed_samples],
                   ["缺测样本", detail.report?.summary.missing_samples],
-                  ["判分准确率", typeof detail.report?.summary.accuracy === "number" ? `${formatScore(detail.report.summary.accuracy)}%` : "—"],
+                  ["判分准确率", reportAccuracy == null ? "—" : `${formatScore(reportAccuracy)}%`],
                   ["报告有效性", detail.report ? validityLabels[detail.report.validity] ?? "状态待确认" : "未生成"],
                 ] as const).map(([label, value]) => <div className="case-stat" key={label}>
                   <dt>{label}</dt>
@@ -309,6 +329,9 @@ export function EvaluationRuns({ runId = "", initialTarget = "", allowSubmit = f
               </div>
               <TableWrap><table><thead><tr><th>数据集</th><th>执行状态</th><th>已归档样本</th><th>准确率</th><th>耗时</th><th>操作</th></tr></thead>
                 <tbody>{detail.datasets.map(d => {
+                  const result = datasetResults?.find(row => row.dataset_key === d.dataset);
+                  const accuracy = result?.evidence_status === "verified" ? result.summary.accuracy
+                    : !datasetResults?.length && detail.datasets?.length === 1 ? verified?.summary.accuracy : null;
                   const reason = d.summary?.diagnostic || d.summary?.reason;
                   return <tr key={d.id}>
                     <td><b>{d.dataset}</b></td>
@@ -317,7 +340,7 @@ export function EvaluationRuns({ runId = "", initialTarget = "", allowSubmit = f
                       {datasetSampleProgress(d)?.stale && <span className="dataset-diagnostic">样本观测已过期</span>}
                     </td>
                     <td>{String(d.summary?.observed_cases ?? "—")} / {String(d.summary?.expected_cases ?? d.selected_cases ?? "—")}</td>
-                    <td>{typeof d.summary?.accuracy === "number" ? `${formatScore(d.summary.accuracy)}%` : "—"}</td>
+                    <td>{typeof accuracy === "number" ? `${formatScore(accuracy)}%` : "—"}</td>
                     <td>{formatDuration(d.actual_duration_sec)}</td>
                     <td><button className="link" onClick={() => showCases(d.dataset)}>查看样本</button></td>
                   </tr>;

@@ -8,7 +8,7 @@ import re
 import uuid
 from pathlib import PurePosixPath
 
-from autoeval.catalog.adaptor_versions import CURRENT_ADAPTOR, RUNTIME_FIELDS
+from autoeval.catalog.adaptor_versions import DEEPSWE_ADAPTOR, EXECUTION_ADAPTORS, RUNTIME_FIELDS
 
 
 def invocation(compilation, submission_key, owned_root, aisbench_revision, result_dir=None):
@@ -21,7 +21,7 @@ def invocation(compilation, submission_key, owned_root, aisbench_revision, resul
         or root == root.parent
     ):
         raise ValueError("Canonical owned root required")
-    if compilation.get("adaptor_revision") != CURRENT_ADAPTOR or not re.fullmatch(
+    if compilation.get("adaptor_revision") not in EXECUTION_ADAPTORS or not re.fullmatch(
         r"[0-9a-f]{40}", aisbench_revision
     ):
         raise ValueError("Pinned adaptor and AISBench revisions required")
@@ -38,6 +38,8 @@ def invocation(compilation, submission_key, owned_root, aisbench_revision, resul
     config["params"]["work_dir"] = workdir
     config_path = str(job_root / "input.json")
     command = ["autoeval-adaptor", "--config", config_path]
+    if compilation["adaptor_revision"] == DEEPSWE_ADAPTOR:
+        command.append("--local")
     if result_dir is not None:
         path = PurePosixPath(result_dir)
         if (
@@ -59,7 +61,7 @@ def invocation(compilation, submission_key, owned_root, aisbench_revision, resul
         "config": config,
         "config_path": config_path,
         "command": command,
-        "adaptor_revision": CURRENT_ADAPTOR,
+        "adaptor_revision": compilation["adaptor_revision"],
         "aisbench_revision": aisbench_revision,
         "credential_injection": "protected-runtime-file",
         "execution_enabled": False,

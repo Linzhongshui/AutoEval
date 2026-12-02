@@ -23,6 +23,7 @@ type Summary = {
   subset_scope: string;
   dataset_samples: number;
   metric_scope: string;
+  metric_conversion?: string;
   scoring_status?: string;
 };
 
@@ -193,6 +194,12 @@ export function ReportView({ id, go }: { id: string; go: (path: string) => void 
   const result = selected ?? report;
   const verified = report.evidence_status === "verified" && result.evidence_status === "verified";
   const summary = result.summary;
+  const accuracyLabel = summary.metric_conversion === "verified_native_summary"
+    ? "（AISBench 原生总分）"
+    : result.validity === "partial" && verified && summary.accuracy != null &&
+        (summary.metric_scope === "successful_samples_only" || !summary.metric_scope)
+      ? "（仅成功样本）"
+      : "";
   const scopeLabel = summary.subset_scope === "full" ? "全量" : summary.subset_scope === "lite" ? "Lite" : "未知";
 
   const baseline = result.baseline_comparison;
@@ -317,7 +324,7 @@ export function ReportView({ id, go }: { id: string; go: (path: string) => void 
           <>
             <div className="report-quality-metrics">
               <div>
-                <span>准确率{selected.validity === "partial" && verified && summary.accuracy != null ? "（仅成功样本）" : ""}</span>
+                <span>准确率{accuracyLabel}</span>
                 <strong>{accuracyText(verified ? summary.accuracy : null)}</strong>
               </div>
               <div>

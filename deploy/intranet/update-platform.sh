@@ -2,7 +2,7 @@
 # Linux / Bash, Docker Compose v2. See docs/platform-update.md.
 set -Eeuo pipefail
 umask 077
-rev=${REV:-8912940d0bfcef9b0913af73a0175ab2bfdc7981}
+rev=${REV:?full source commit required for build, check and apply}
 die() { echo "$*" >&2; exit 1; }
 : "${REL:?absolute platform release directory required}"
 [[ $REL = /* && $rev =~ ^[0-9a-f]{40}$ ]] || die "Use an absolute REL and full REV"

@@ -64,6 +64,10 @@
       data = window.detail;
     } else if (url.pathname === '/api/autoeval/v1/runs' || url.pathname === '/api/autoeval/v1/evaluation-tasks') {
       data = [window.detail];
+    } else if (url.pathname === '/api/autoeval/v1/reports/report-1') {
+      const report = window.detail.report;
+      data = { ...report, run_id: window.detail.id, evidence_status: window.reportEvidenceStatus || 'verified',
+        dataset_results: report.summary.dataset_results?.map(row => ({ ...row, evidence_status: window.datasetEvidenceStatus || 'verified' })) };
     } else if (url.pathname.endsWith('/fixture-run/jobs')) {
       data = window.liveJobs || (window.executorFilesEnabled ? [{ id: 'job-1', dataset: 'GPQA', round: 1 }] : []);
     } else if (url.pathname.endsWith('/jobs/job-1/outputs') || url.pathname.endsWith('/jobs/job-1/preview')) {

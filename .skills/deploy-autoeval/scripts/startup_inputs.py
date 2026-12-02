@@ -22,6 +22,7 @@ from evaluation_seed import SeedError, require
 REPOSITORY = "local-operator/deployment-startup"
 FORMAT = "autoeval.startup-inputs.v1"
 ADAPTOR = "955089ab32ef696c231d628f5ad0d9da28f430c4"
+DEEPSWE_ADAPTOR = "db6bf10c61d28d37da32b1b122ba2c216bc8c3b7"
 # Field names are allowlisted through every nesting level. Controlled connection and allocation
 # values are reconstructed by the destination compiler. Unknown options require operator review.
 GENERATION = {
@@ -176,7 +177,9 @@ def normalized(recipe):
             re.fullmatch("[a-f0-9]{64}", source[k])
             for k in ("compilation_sha256", "content_sha256")
         )
-        and source["adaptor_revision"] == ADAPTOR,
+        and (source["adaptor_revision"] == ADAPTOR or (
+            source["benchmark"] == "DeepSWE" and source["adaptor_revision"] == DEEPSWE_ADAPTOR
+        )),
         "Invalid source identity or adaptor",
     )
     require(

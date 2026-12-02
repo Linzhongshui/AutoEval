@@ -1,6 +1,6 @@
 #!/bin/sh
 set -eu
-docker_env=/opt/autoeval-harbor-f59cb89/src/harbor/environments/docker/docker.py \
+docker_env=${HARBOR_ROOT:-/opt/autoeval-harbor-093778bf}/src/harbor/environments/docker/docker.py \
     && grep -Fq 'self._host_network = host_network' "$docker_env" \
     && grep -Fq 'self._egress_control_services_compose_temp_dir = tempfile.TemporaryDirectory()' "$docker_env" \
     && sed -i '/self._host_network = host_network/a\        self._model_phase_policies = tuple(phase_network_policies)' "$docker_env" \

@@ -139,3 +139,19 @@ PEIR、AgentX 两项真实 SSH 契约复跑均通过。独立数据库全量回�
 | R13-05 容量与恢复 | PostgreSQL 并发争用只分配一个末位租约。故障注入覆盖丢失创建回执、Worker 中断、归档与回收失败，核对提交次数、容器身份、证据与租约。 |
 
 最终后端全量回归 393 项通过、132 项跳过，启用独立 PostgreSQL 的任务和容量专项 10 项通过。前端类型检查及生产构建通过。修订后的 SFTP 测试桩覆盖大小边界、路径校验和暂存文件清理。
+
+## 2026-12-02 Harbor 093778bf 候选重建验收
+
+在独立工作树基于 `36513e0` 修改构建配方，以 `AISBench/harbor@093778bffdb8feff2a41ea5f9e4bad5e9df6ec14` 为固定源码。Ruff 全量检查通过；Harbor 相关后端回归为 **79 passed、13 skipped**。跳过项按各用例前置条件处理，未计为通过。
+
+在 `179.214.2.3` 使用固定基镜像、源码 bundle 和 `uv_build 0.8.24` wheel 进行无网络构建。通用 Runner、DeepSWE 中间 Runner 和 host-socket Runner 的镜像 ID 分别为 `6b5f981f968191db8ecfa0f6391badf31cfaba81dd5f64dde8141ee782a3a023`、`991ae9733bfd23ba7b3722a3a8ddde8c1b22650bb1784a884a88a30ce08373fc`、`4888c8657b7ffeeb5e8a40d1aff15877cadbe8059cbf3aaa550738608b9e1349`。固定 egress sidecar 重建得到清单预期的 `4cf657021dad432abf9d8914b1dc52fc97f3b1c1a18b9044f7512e47110b422d`。
+
+| 验证 | 实际结果 |
+| --- | --- |
+| 版本身份 | 三套镜像均为 `linux/amd64`，Harbor `0.21.0`、Git HEAD `093778bf`、AISBench `698ff2d1`、Adaptor `955089a`；实际模块位于 `/opt/autoeval-harbor-093778bf/src`，不再使用旧 `f59cb89` 路径。 |
+| 断网导入与 CLI | AutomationBench Agent、相应 DeepSWE 离线 Agent、`DockerEnvironment`、Harbor CLI、Adaptor CLI 和 `/acceptance/runtime/bin/python` 均通过。 |
+| DeepSWE 离线 Agent | 离线安装/复用、配置、命令构造和 AISLogger 异常分支通过；日志中的 `ValueError: original failure` 为测试主动注入。 |
+| egress | 模拟模型的 1 秒和 18 秒响应成功，allowlist/no-network 拒绝生效，响应头 2 秒和建连 1 秒超时及字节数摘要均通过；未调用真实模型。 |
+| host-socket 原生 Oracle | 113 个固定 Case 镜像 ID 全部匹配。`abs-module-cache-flags` 完成 1 个 trial、异常 0，reward=1，修复测试 20/20、回归测试 3/3。生产同样的 Compose 作用域规则用于本次原生检查。 |
+
+候选与基镜像、现网镜像的 `pip check` 均返回完全相同的既有冲突：缺少 `pathlib`，以及 BFCL/tenacity、Google 系列包/protobuf、google-auth、setuptools 的版本约束冲突。该结果不是本次重建新增，但仍不满足本次发布门禁。因此通用私有 daemon 的完整 nop trial、候选资源灰度预检、Worker 同次归档和并发取消复验未继续执行，现网模板未切换，真实模型调用为 0。

@@ -185,3 +185,21 @@ docker run --rm -i --network none --user "$(id -u):$(id -g)" -e HOME=/tmp \
 模型源与 Agent 阶段白名单匹配时，runner 在每次创建试验环境时解析该域名，并把地址提供给 Harbor 出口代理。验收时用非 root 用户在 Agent 阶段验证目标域名的 TLS 握手，再切换到 Verifier 的禁网策略，检查相同握手受到阻止。
 
 验证通过后，备份目标环境的 `AE_PLANNING_CONTAINER_CONFIG`，将目标 SSH 节点上匹配完整 revision `698ff2d1e027c07df37bdd158b62aace2a41ae3b` 的 Harbor 执行模板的 `image_id` 更新为实测值。用新计划提交样本以冻结新的镜像身份。需要回退时，将该模板的 `image_id` 恢复为原值。
+
+## Harbor 093778bf 可复现重建（2026-12-02）
+
+本次从 `https://github.com/AISBench/harbor` 的完整提交 `093778bffdb8feff2a41ea5f9e4bad5e9df6ec14` 重建，包版本为 `0.21.0`，AISBench 固定为 `698ff2d1e027c07df37bdd158b62aace2a41ae3b`。构建使用 `deploy/executors/harbor/Dockerfile.r13-runner` 的 `harbor-src` 和 `build-wheels` 命名上下文、`--pull=false --network none --provenance=false`，并重新生成 editable 包元数据。补丁摘要、固定基镜像和构建后端见 `backend/tool-locks/aisbench-harbor-698ff2d1.json`。
+
+在 `179.214.2.3` 生成的候选制品为：
+
+| 用途 | 标签 | 完整镜像 ID |
+| --- | --- | --- |
+| 通用私有 Docker Runner | `autoeval/r13-harbor:698ff2d1-harbor-093778bf-rebuild-20261202` | `sha256:6b5f981f968191db8ecfa0f6391badf31cfaba81dd5f64dde8141ee782a3a023` |
+| DeepSWE 中间 Runner | `autoeval/deepswe:698ff2d1-harbor-093778bf-rebuild-20261202` | `sha256:991ae9733bfd23ba7b3722a3a8ddde8c1b22650bb1784a884a88a30ce08373fc` |
+| DeepSWE host-socket Runner | `autoeval/deepswe:698ff2d1-harbor-093778bf-host-socket-rebuild-20261202` | `sha256:4888c8657b7ffeeb5e8a40d1aff15877cadbe8059cbf3aaa550738608b9e1349` |
+
+host-socket 构建沿用现网只读任务目录 `/home/chenluwen/autoeval-platform/datasets/deepswe-v1.1-0b9fabbb-canonical/tasks`、wheelhouse `/home/chenluwen/autoeval-automationbench-acceptance-20261116/deepswe-lite-wheelhouse-20261120` 和镜像锁 `/home/chenluwen/autoeval-platform/releases/deepswe-host-socket-ba227c6/host-case-images.json`。固定源码、构建输入、验证日志和镜像归档保存在节点 `/home/chenluwen/autoeval-harbor-093778bf-rebuild-20261202/`。
+
+候选镜像的 Harbor/AISBench/Adaptor 身份、Agent 导入、CLI 和离线 DeepSWE 自检通过。host-socket 的 113 个 Case 镜像 ID 全部匹配，`abs-module-cache-flags` Oracle 原生 reward 为 1。通用 Runner 的 egress 模拟模型验证通过。
+
+**本次未切换执行模板。** 候选镜像与基镜像、现网镜像具有完全相同的既有 `pip check` 冲突，涉及 BFCL、tenacity、protobuf、google-auth 和 setuptools。按本次发布门禁，在这些冲突得到明确处置前，不登记候选资源，不替换 `c84c335e-2249-40a1-b856-613a607d2f23` 的现有 `harbor` 或 `deepswe_host_socket` 镜像 ID。现网仍分别使用 `f598073d...` 和 `cb72dd79...`，旧模板与回滚制品保持不变。

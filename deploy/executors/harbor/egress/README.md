@@ -22,16 +22,7 @@ docker save -o harbor-egress-timeouts-v1-amd64.tar autoeval/harbor-egress:timeou
 
 脚本先检查基础镜像 ID，再校验构建结果并赋予新标签。跨网部署可将归档传入目标节点，执行 `docker load -i harbor-egress-timeouts-v1-amd64.tar`。平台预置 helper 会按完整 ID 校验目标节点上的镜像。
 
-DeepSWE e968d1b 执行模板使用 [issue 38 的固定基础镜像](../../deepswe/e968d1b/release.json)。核对基础镜像后构建派生 runner，并记录本次构建的完整 ID。
-
-```sh
-test "$(docker image inspect -f '{{.Id}}' autoeval/deepswe:offline-e968d1b-issue38-v1)" = sha256:31bd3acc6fdb13a9893b7570a511e4bdc9e4b6aed66a1dc674c1113cf72b0d17
-docker build --network none --pull=false -f deploy/executors/harbor/egress/Dockerfile.runner \
-  -t autoeval/deepswe:offline-e968d1b-egress-v1 deploy/executors/harbor/egress
-docker image inspect -f '{{.Id}}' autoeval/deepswe:offline-e968d1b-egress-v1
-```
-
-使用 f59cb89 源码的 R13 模板按 [R13 发布与回滚](../../../../docs/deepswe-task-deployment.md#r13-发布与回滚)构建。两条路径都会修补 runner 实际导入的 Harbor 与 Compose 文件。新 runner 按完整 ID 启动预置 sidecar。
+DeepSWE 使用[原生构建流程](../../../../docs/deepswe-task-deployment.md#原生-deepswe-构建)。通用 Runner 内含本目录的 egress 集成，派生镜像继承该配置。
 
 ## 切换与回退
 
@@ -46,7 +37,7 @@ docker image inspect -f '{{.Id}}' autoeval/deepswe:offline-e968d1b-egress-v1
 ```sh
 docker run --rm --network none -v /var/run/docker.sock:/var/run/docker.sock \
   -v "$PWD/deploy/executors/harbor/egress/verify.py:/tmp/verify.py:ro" --entrypoint python \
-  autoeval/deepswe:offline-e968d1b-egress-v1 /tmp/verify.py
+  "${RUNNER_IMAGE_ID:?}" /tmp/verify.py
 ```
 
 脚本通过 Harbor 的启动和停止入口检查默认配置下 1 秒和 18 秒响应均返回 HTTP 200、allowlist 与 no-network 拒绝未授权请求、读取与建连分别在指定时限失败，以及 trial 日志中的时间和字节数。整个回归使用模拟模型端点。

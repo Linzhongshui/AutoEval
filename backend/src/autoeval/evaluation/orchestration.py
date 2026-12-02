@@ -15,6 +15,7 @@ from types import SimpleNamespace
 from sqlalchemy import select, text
 from temporalio import activity
 
+from autoeval.catalog.adaptor_versions import CURRENT_ADAPTOR
 from autoeval.catalog.datasets import canonical_manifest, read_manifest, write_manifest
 from autoeval.catalog.standard_inputs import digest
 from autoeval.evaluation.isolated_cleanup import reclaim_child
@@ -698,6 +699,7 @@ async def archive_terminal_child(
                     raw,
                     {child.payload["dataset"]: [s["sample_id"] for s in child.payload["samples"]]},
                     child.payload["dataset"],
+                    adaptor_revision=child.payload["compilation"].get("adaptor_revision", CURRENT_ADAPTOR),
                     append_attempts=round_id is not None,
                 ),
             )

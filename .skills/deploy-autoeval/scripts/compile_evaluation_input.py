@@ -14,7 +14,7 @@ from check_evaluation_readiness import (
     uuid_string,
 )
 from evaluation_seed import SeedError, require
-from startup_inputs import ADAPTOR, FORMAT, normalized, safe_json
+from startup_inputs import FORMAT, normalized, safe_json
 
 
 def container_path(value):
@@ -54,9 +54,10 @@ def compile_input(api, args):
     target = targets[0]
     model = uuid_string(target["model_id"])
     require(not args.model_id or model == args.model_id, "目标服务与指定模型资产不匹配")
+    revision = recipe["payload"]["deployment_source"]["adaptor_revision"]
     opts = {
         "input_policy": "repository",
-        "adaptor_revision": ADAPTOR,
+        "adaptor_revision": revision,
         "model_id": model,
         "target_id": args.target_id,
         "tool_root": args.tool_root,
@@ -116,7 +117,7 @@ def compile_input(api, args):
     require(
         data["candidate"]["target_id"] == args.target_id
         and data["candidate"]["model_id"] == model
-        and data["candidate"]["adaptor_revision"] == ADAPTOR
+        and data["candidate"]["adaptor_revision"] == revision
         and preview["credential_binding"]["target_id"] == args.target_id,
         "编译预览中的目标或适配器与所选版本不符",
     )
@@ -138,7 +139,7 @@ def compile_input(api, args):
                     choice.get("target_id") == args.target_id
                     and choice.get("input_ready") is True
                     and choice.get("dataset") == args.dataset
-                    and choice.get("adaptor_revision") == ADAPTOR,
+                    and choice.get("adaptor_revision") == revision,
                     "返回的规划选项与编译输入不符",
                 )
                 return {

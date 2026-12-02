@@ -5,7 +5,7 @@ import hashlib
 import json
 from urllib.parse import urlsplit
 
-from autoeval.catalog.adaptor_versions import separate_runtime
+from autoeval.catalog.adaptor_versions import DEEPSWE_ADAPTOR, separate_runtime
 
 ADAPTOR_REVISION = "1fb877ace4a087cb805e9a3d5878dcce6349bc35"
 BENCHMARKS = {
@@ -427,7 +427,14 @@ def autocomplete_template(entry):
             "params": {"max_num_workers": 1, parallelism: 1}}
 
 
+def with_dataset_adaptor(entry, body):
+    if entry["benchmark"] == "DeepSWE" and "adaptor_revision" not in body.model_fields_set:
+        return body.model_copy(update={"adaptor_revision": DEEPSWE_ADAPTOR})
+    return body
+
+
 def repository_body(entry, body):
+    body = with_dataset_adaptor(entry, body)
     template = autocomplete_template(entry)
     version = "auto.v2." + digest(template)[:16]
     return body.model_copy(update={
@@ -440,6 +447,8 @@ def repository_body(entry, body):
 def compile_config(entry, body, target=None):
     if body.input_policy == "repository":
         body = repository_body(entry, body)
+    else:
+        body = with_dataset_adaptor(entry, body)
     standard = read_repository_config(entry["files"]["standard_config.json"])
     base = {"tool": "ais_bench", "subcommand": standard["subcommand"], "params": {}}
     origins = {}
@@ -503,6 +512,12 @@ def compile_config(entry, body, target=None):
             hosts = base["params"].get("extra_allowed_hosts", [])
             if hostname and hostname.casefold() not in {host.casefold() for host in hosts}:
                 environment["extra_allowed_hosts"] = [*hosts, hostname]
+    if (
+        body.adaptor_revision == DEEPSWE_ADAPTOR
+        and entry["benchmark"] == "DeepSWE"
+        and base["params"].get("agent_name") == "mini-swe-agent"
+    ):
+        environment["deps_path"] = "/opt/autoeval/mini-swe-agent.tar.gz"
     if body.datasets_dir:
         environment["datasets_dir"] = body.datasets_dir
     if body.tool_root:

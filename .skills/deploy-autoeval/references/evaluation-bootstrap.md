@@ -153,7 +153,7 @@ docker run --rm --pull=never --network none --entrypoint sh "$EXEC_IMAGE_ID" -ec
   git -C /benchmark rev-parse HEAD'
 ~~~
 
-当前快照需 Adaptor `955089ab32ef696c231d628f5ad0d9da28f430c4` 和 Planner `0ee9abf49a57c5accc62df8900693cdcea88ea9a`。随包四份 Profile 中，GPQA、MMMU-Pro 的 AISBench 提交分别为 `525ed1779f50a8ac068b8638771f633a151e769f`、`031a79318a350732af1ac86b8c58f6ceabc08bd7`，两个 Harbor Profile 均为 `698ff2d1e027c07df37bdd158b62aace2a41ae3b`。图片协议、网关路由和额外 Python 依赖也要用实际组合验证。MMMU-Pro 历史上出现过模型端拒绝本地文件形式 `image_url`；应核对所选模型的图像能力、原生转换及实际小样本响应。
+历史部署快照使用 Adaptor `955089ab32ef696c231d628f5ad0d9da28f430c4` 和 Planner `0ee9abf49a57c5accc62df8900693cdcea88ea9a`。随包四份 Profile 中，GPQA、MMMU-Pro 的 AISBench 提交分别为 `525ed1779f50a8ac068b8638771f633a151e769f`、`031a79318a350732af1ac86b8c58f6ceabc08bd7`，两个 Harbor Profile 均为 `698ff2d1e027c07df37bdd158b62aace2a41ae3b`。图片协议、网关路由和额外 Python 依赖也要用实际组合验证。MMMU-Pro 历史上出现过模型端拒绝本地文件形式 `image_url`；应核对所选模型的图像能力、原生转换及实际小样本响应。
 
 **离线工具供应与修复**
 
@@ -166,38 +166,10 @@ docker run --rm --pull=never --network none --user "$(id -u):$(id -g)" \
   --env HOME=/tmp --entrypoint sh "$HARBOR_IMAGE_ID" -ec '
     test -x /usr/local/bin/docker
     /acceptance/runtime/bin/python -c "from harbor.models.job.config import DatasetConfig"
-    /opt/venvs/harbor/bin/python -c "from automationbench_adapter.agent import AutomationBenchOfficialAgent; from harbor.agents.installed.deepswe_offline_agent import OfflineMiniSweAgent"'
+    /opt/venvs/harbor/bin/python -c "from automationbench_adapter.agent import AutomationBenchOfficialAgent; from harbor.agents.installed.mini_swe_agent import MiniSweAgent; from harbor.agents.factory import AgentFactory, AgentName; assert AgentFactory.get_agent_class(AgentName.MINI_SWE_AGENT) is MiniSweAgent"'
 ~~~
 
-本次源机已在不挂载历史 Python 依赖的断网临时容器中，逐一核对三个最终镜像的 Adaptor 提交和 AISBench HEAD；Harbor 还以源机实际 SSH UID/GID 成功导入以上两个 Agent。这些结果用于选择可携带的制品，目标节点的权限与预检仍单独记录。
-
-完整重建 `deploy/executors/harbor/Dockerfile.r13-runner` 需要两个历史 `FROM`；2026-11-24 清单没有收录其中 `autoeval/aisbench-harbor:d97a8e7-f59cb89-agent-container-fix`。若只有目标 UID/GID 或 DeepSWE 模型源不同，从已核验、具备上述 Agent 的最终镜像派生即可。以下在目标节点执行，`HARBOR_IMAGE_ID` 取已核对的最终镜像 ID，`MODEL_ORIGIN` 为批准的 HTTPS 源（仅协议、域名、可选端口）。用新构建上下文和未被占用的目标标签；本机 Docker builder 须使用已导入镜像所在的存储。
-
-~~~bash
-set -euo pipefail
-ctx=$(mktemp -d)
-base_tag="autoeval-local/harbor-base:${HARBOR_IMAGE_ID:7:12}"
-docker tag "$HARBOR_IMAGE_ID" "$base_tag"
-test "$(docker image inspect --format '{{.Id}}' "$base_tag")" = "$HARBOR_IMAGE_ID"
-cat > "$ctx/Dockerfile" <<'DOCKERFILE'
-ARG BASE
-FROM ${BASE}
-ARG RUNNER_UID
-ARG RUNNER_GID
-ARG MODEL_ORIGIN
-USER 0
-RUN (getent group "$RUNNER_GID" || groupadd --gid "$RUNNER_GID" "ae-g$RUNNER_GID") \
- && (getent passwd "$RUNNER_UID" || useradd --no-create-home --home-dir /tmp \
-     --shell /bin/sh --uid "$RUNNER_UID" --gid "$RUNNER_GID" "ae-u$RUNNER_UID")
-ENV AE_DEEPSWE_MODEL_ORIGIN=$MODEL_ORIGIN
-DOCKERFILE
-docker build --pull=false --network none --build-arg BASE="$base_tag" \
-  --build-arg RUNNER_UID="$(id -u)" --build-arg RUNNER_GID="$(id -g)" \
-  --build-arg MODEL_ORIGIN="$MODEL_ORIGIN" -t "$NEW_HARBOR_TAG" "$ctx"
-docker image inspect --format '{{.Id}}' "$NEW_HARBOR_TAG"
-~~~
-
-将新 ID 用于模板；平台创建 Harbor 分片时显式设置 `--user <SSH UID>:<SSH GID>`。如果改动涉及工具代码、评分或 Agent 版本，则另行准备对应源码/中间镜像和 Profile，按新发布验证行为。
+历史发布按当时记录的镜像 ID 核对。新 DeepSWE 的源码组合、基础镜像、节点 UID/GID、离线包和验证入口见[原生 DeepSWE 构建](../../../docs/deepswe-task-deployment.md#原生-deepswe-构建)。导出新版启动配置包时，核对 `source.adaptor_revision` 与候选 Runner 的实际版本一致。
 
 ## 5. 用目标身份编译、预检、提交和回读
 

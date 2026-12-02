@@ -88,18 +88,7 @@ DeepSWE 的 Harbor 作业 `d97a8e7-deepswe-paid-bounded-live` 执行了单个 tr
 
 #### R13 发布与回滚
 
-在执行服务器上保留 R13 基础镜像和固定版本的 Harbor 构建镜像，从仓库根目录按顺序构建：
-
-```sh
-docker build -f deploy/executors/harbor/Dockerfile.aisbench-harbor-agent -t autoeval/aisbench-harbor:d97a8e7-f59cb89-agent-container-fix deploy/executors/harbor
-python3 deploy/executors/harbor/egress/build_sidecar.py
-# 需要映射目标执行账号时同时设置 RUNNER_UID 和 RUNNER_GID；按部署配置设置模型服务 HTTPS origin
-docker build -f deploy/executors/harbor/Dockerfile.r13-runner \
-  --build-arg RUNNER_UID="${RUNNER_UID:-}" --build-arg RUNNER_GID="${RUNNER_GID:-}" \
-  --build-arg DEEPSWE_MODEL_ORIGIN="${DEEPSWE_MODEL_ORIGIN:-}" \
-  -t autoeval/r13-harbor:egress-timeouts-v1 deploy/executors/harbor
-docker tag alpine@sha256:5b10f432ef3da1b8d4c7eb6c487f2f5a8f096bc91145e68878dd4a5019afde11 autoeval/harbor-kernel-probe:alpine-3.23.4
-```
+当前候选使用下文[原生 DeepSWE 构建](#原生-deepswe-构建)的源码锁和构建命令。私有引擎另需构建 egress sidecar，并按节点登记安装预置 helper。
 
 构建所需基础镜像、sidecar 新标签与固定 ID 见[发布清单](../deploy/executors/harbor/egress/release.json)。预置 helper 会核验探测镜像与新版 sidecar 的完整 ID。以 0700 安装 helper 到原 `autoeval-rootless-docker` 所在目录，使用新文件名 `autoeval-rootless-docker-egress-v1`。配置、实测和回退方法见 [Harbor egress 超时部署说明](../deploy/executors/harbor/egress/README.md)。
 
@@ -111,13 +100,7 @@ docker tag alpine@sha256:5b10f432ef3da1b8d4c7eb6c487f2f5a8f096bc91145e68878dd4a5
 
 将[生命周期脚本](../deploy/executors/deepswe/host-socket/lifecycle.py)安装在宿主机，将[Docker 入口](../deploy/executors/deepswe/host-socket/docker)放在 Runner 的 PATH 首位，两个文件均需可执行。Runner 从只读的 `/opt/autoeval-cache/host-case-images.json` 读取完整标签到镜像 ID 的映射，预检时用任务 socket 逐项核对。数据集、依赖和每项作业的工作目录在宿主机与 Runner 之间使用相同的绝对路径。镜像中旧的工具路径可用符号链接指向同路径挂载。Compose 启动时使用 `--pull never`。
 
-从仓库根目录构建节点的 Runner。BASE 为节点已验证的 Harbor 镜像固定版本，TASKS 和 WHEELHOUSE 为宿主机绝对路径；新模板把这两个目录分别以原路径只读挂入容器。
-
-```sh
-docker build --network none --pull=false --build-arg BASE="$BASE" \
-  --build-arg TASKS="$TASKS" --build-arg WHEELHOUSE="$WHEELHOUSE" \
-  -t "$RUNNER_TAG" deploy/executors/deepswe/host-socket
-```
+host-socket 镜像由同一构建入口生成。设置 `--tasks` 为节点挂载任务的绝对路径，依赖包随 Runner 交付。
 
 清理前先停止外层 Runner，再按 Compose 项目标签匹配本作业 UUID 和 16 位摘要，回收其容器、网络和卷。保留宿主机镜像。验收时在两个独立作业上核对 daemon ID、镜像 ID、宿主机产物和 Case 挂载，然后取消一个作业，检查另一个仍然运行。移除专用条目前应先结束使用该模式的作业。
 
@@ -156,50 +139,34 @@ python3 deploy/executors/deepswe/image-cache/prepare.py "$TASKS" "$NEW_CACHE"
 
 离线检查使用原任务指定的 AISBench 镜像和加载器。API 和执行 worker 已确认读取新挂载。该修复属于执行资源配置，不需要修改 AISBench 数据集源码。未重跑模型或改写原任务历史。
 
-## e968d1b 执行镜像的离线 Agent
+## 原生 DeepSWE 构建
 
-使用 `offline-e968d1b-20261126` 的节点按[执行镜像更新与验证](../deploy/executors/deepswe/e968d1b/README.md)更换执行模板，并同步核对外部挂载的 AISBench runner。
+2026-12-02 核实的上游组合为 AISBench `eb8e0522`、Harbor `093778bf`、Adaptor `db6bf10c`。[工具锁](../backend/tool-locks/aisbench-harbor-eb8e0522.json)记录完整提交、干净基础镜像的 manifest 和配置摘要、源码归档及构建 wheel 摘要。上一批镜像 ID 与验收结果见 [R13 历史记录](r13-acceptance.md#2026-12-02-harbor-093778bf-候选重建验收)。
 
-## 698ff2d1 执行镜像的离线 Agent
+在联网的 Linux AMD64 暂存机上，从仓库根目录运行。需要 Python 3.11+、Git 和 Docker Buildx 的本地 Docker 驱动。为本次发布使用独立的输入、输出目录。
 
-对于固定到 `autoeval/r13-harbor:container-fix-offline-shared-uid` 的模板，使用[对应的 Dockerfile](../deploy/executors/deepswe/698ff2d1/Dockerfile)。它沿用原有 AISBench checkout、Harbor 源码路径和共享工作目录入口，复用离线 Agent、Mini-SWE 2.4.6 安装包和 runner 异常处理修复。
-
-在已装入两个基础镜像的 AMD64 Docker 主机上，以共享试验目录的非 root 执行用户登录，从仓库根目录构建镜像。用同一 UID/GID 验证 Harbor 能加载 Agent 并完成离线安装。
-
-```bash
-set -eu
-test "$(docker image inspect -f '{{.Id}}' autoeval/r13-harbor:container-fix-offline-shared-uid)" = sha256:a7ce5417c0846940367fc0659d45de796db8e5849cb88dcc625a3d0b72ea23f1
-test "$(docker image inspect -f '{{.Id}}' autoeval/deepswe:offline-e968d1b-issue38-v1)" = sha256:31bd3acc6fdb13a9893b7570a511e4bdc9e4b6aed66a1dc674c1113cf72b0d17
-cd deploy/executors
-# 设置为部署允许的模型 HTTPS 源，如 https://api.deepseek.com。
-: "${DEEPSWE_MODEL_ORIGIN:?请先设置模型 HTTPS 源}"
-docker build --pull=false --network none --build-arg DEEPSWE_MODEL_ORIGIN="$DEEPSWE_MODEL_ORIGIN" \
-  -f deepswe/698ff2d1/Dockerfile -t autoeval/r13-harbor:698ff2d1-issue38 .
-image_id=$(docker image inspect -f '{{.Id}}' autoeval/r13-harbor:698ff2d1-issue38)
-test "$(id -u)" -ne 0
-docker run --rm -i --network none --user "$(id -u):$(id -g)" -e HOME=/tmp \
-  -e LITELLM_LOCAL_MODEL_COST_MAP=True \
-  --entrypoint /opt/venvs/harbor/bin/python "$image_id" - < deepswe/e968d1b/verify.py
+```sh
+export INPUTS="$PWD/../deepswe-eb8e0522-inputs"
+export OUTPUT="$PWD/../deepswe-eb8e0522-images"
+python3 deploy/executors/deepswe/native/prepare.py "$INPUTS"
+base=$(python3 -c 'import json; print(json.load(open("backend/tool-locks/aisbench-harbor-eb8e0522.json"))["base_image"]["image_id"])')
+docker save "$base" -o "$INPUTS/upstream-base.tar"
 ```
 
-模型源与 Agent 阶段白名单匹配时，runner 在每次创建试验环境时解析该域名，并把地址提供给 Harbor 出口代理。验收时用非 root 用户在 Agent 阶段验证目标域名的 TLS 握手，再切换到 Verifier 的禁网策略，检查相同握手受到阻止。
+将输入目录和同一份源码复制到离线构建机，设置相同含义的 `INPUTS`、`OUTPUT`。将 `TASKS` 设为执行节点上的任务绝对路径。需要非 root 执行账号时同时设置 `RUNNER_UID`、`RUNNER_GID`。模型域名由编译配置和节点批准的 `DEEPSWE_MODEL_ORIGIN` 决定。
 
-验证通过后，备份目标环境的 `AE_PLANNING_CONTAINER_CONFIG`，将目标 SSH 节点上匹配完整 revision `698ff2d1e027c07df37bdd158b62aace2a41ae3b` 的 Harbor 执行模板的 `image_id` 更新为实测值。用新计划提交样本以冻结新的镜像身份。需要回退时，将该模板的 `image_id` 恢复为原值。
+```sh
+docker load -i "$INPUTS/upstream-base.tar"
+python3 deploy/executors/deepswe/native/build.py "$INPUTS" "$OUTPUT" --tasks "${TASKS:?}"
+cat "$OUTPUT/images.json"
+```
 
-## Harbor 093778bf 可复现重建（2026-12-02）
+构建脚本传入 `--build-context sources=$INPUTS/sources`、`--build-context build-wheels=$INPUTS/build-wheels`、`--build-context tool-locks=backend/tool-locks`，在 DeepSWE 阶段传入 `--build-context agent-wheels=$INPUTS/agent-wheels`。AISBench 和 Harbor 源码包包含锁定提交及其目录树和文件；Adaptor 包另含该提交的可达历史，以便 pip 从本地 Git 安装时记录 VCS 身份。脚本先校验实际输入字节，再在干净目录检出；预检可读取完整 Git 身份。每一级使用实测父镜像 ID，输出清单记录三套镜像各自的 ID、父 ID 和归档 SHA-256。
 
-本次从 `https://github.com/AISBench/harbor` 的完整提交 `093778bffdb8feff2a41ea5f9e4bad5e9df6ec14` 重建，包版本为 `0.21.0`，AISBench 固定为 `698ff2d1e027c07df37bdd158b62aace2a41ae3b`。构建使用 `deploy/executors/harbor/Dockerfile.r13-runner` 的 `harbor-src` 和 `build-wheels` 命名上下文、`--pull=false --network none --provenance=false`，并重新生成 editable 包元数据。补丁摘要、固定基镜像和构建后端见 `backend/tool-locks/aisbench-harbor-698ff2d1.json`。
+### 执行模板与资源预检
 
-在 `179.214.2.3` 生成的候选制品为：
+使用完整工具 revision `eb8e0522b50c33e4d6a7bb6e5482f0de7e2f562c`、工具根 `/benchmark` 和 Harbor 解释器 `/opt/venvs/harbor/bin/python`。候选节点的 `deepswe_host_socket.image_id` 取输出清单 host-socket 行，`readonly_mounts` 登记同路径只读任务目录及 `/opt/autoeval-cache/host-case-images.json`。该清单对应已预置的 Case 镜像。私有引擎执行 DeepSWE 时，`harbor@<完整 revision>` 使用带依赖包的中间 Runner 和已登记的 rootless helper。使用通用 Runner 执行其他 Harbor 任务。部署前核对 Docker 入口、工具源码、解释器、Adaptor 和依赖包都来自候选镜像。
 
-| 用途 | 标签 | 完整镜像 ID |
-| --- | --- | --- |
-| 通用私有 Docker Runner | `autoeval/r13-harbor:698ff2d1-harbor-093778bf-rebuild-20261202` | `sha256:6b5f981f968191db8ecfa0f6391badf31cfaba81dd5f64dde8141ee782a3a023` |
-| DeepSWE 中间 Runner | `autoeval/deepswe:698ff2d1-harbor-093778bf-rebuild-20261202` | `sha256:991ae9733bfd23ba7b3722a3a8ddde8c1b22650bb1784a884a88a30ce08373fc` |
-| DeepSWE host-socket Runner | `autoeval/deepswe:698ff2d1-harbor-093778bf-host-socket-rebuild-20261202` | `sha256:4888c8657b7ffeeb5e8a40d1aff15877cadbe8059cbf3aaa550738608b9e1349` |
+重新编译 DeepSWE 标准输入。选择原生 `mini-swe-agent` 时，`params.deps_path` 指向镜像中的 `/opt/autoeval/mini-swe-agent.tar.gz`。Harbor 在每个任务容器中执行原生依赖包安装协议，再创建上游 Agent。[本次镜像及归档清单](../deploy/executors/deepswe/native/release.json)记录了这条构建链的实测产物。依赖包按摘要取用 Linux x86_64、CPython 3.12 的 wheels，以无索引模式提供 Mini-SWE 2.4.6、LiteLLM 1.96.2、Pydantic 2.12.5 和 uv。任务镜像需提供 bash、curl、gcc、git、make、pip3 和 Python 3.12，安装脚本会逐项检查。保留旧任务的冻结模板及验收记录。
 
-host-socket 构建沿用现网只读任务目录 `/home/chenluwen/autoeval-platform/datasets/deepswe-v1.1-0b9fabbb-canonical/tasks`、wheelhouse `/home/chenluwen/autoeval-automationbench-acceptance-20261116/deepswe-lite-wheelhouse-20261120` 和镜像锁 `/home/chenluwen/autoeval-platform/releases/deepswe-host-socket-ba227c6/host-case-images.json`。固定源码、构建输入、验证日志和镜像归档保存在节点 `/home/chenluwen/autoeval-harbor-093778bf-rebuild-20261202/`。
-
-候选镜像的 Harbor/AISBench/Adaptor 身份、Agent 导入、CLI 和离线 DeepSWE 自检通过。host-socket 的 113 个 Case 镜像 ID 全部匹配，`abs-module-cache-flags` Oracle 原生 reward 为 1。通用 Runner 的 egress 模拟模型验证通过。
-
-**本次未切换执行模板。** 候选镜像与基镜像、现网镜像具有完全相同的既有 `pip check` 冲突，涉及 BFCL、tenacity、protobuf、google-auth 和 setuptools。按本次发布门禁，在这些冲突得到明确处置前，不登记候选资源，不替换 `c84c335e-2249-40a1-b856-613a607d2f23` 的现有 `harbor` 或 `deepswe_host_socket` 镜像 ID。现网仍分别使用 `f598073d...` 和 `cb72dd79...`，旧模板与回滚制品保持不变。
+在绑定测试节点前分别执行 `docker run --rm --network none --entrypoint /opt/venvs/harbor/bin/python "$IMAGE_ID" -m pip check`，再以测试 Case 验证资源预检、原生 Agent 安装、模拟模型、归档与清理。镜像构建记录与执行验收分别登记。

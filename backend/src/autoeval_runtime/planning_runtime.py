@@ -15,6 +15,8 @@ from pathlib import Path
 
 PLANNER_REVISION = "0ee9abf49a57c5accc62df8900693cdcea88ea9a"
 ADAPTOR_REVISION = "955089ab32ef696c231d628f5ad0d9da28f430c4"
+DEEPSWE_ADAPTOR = "db6bf10c61d28d37da32b1b122ba2c216bc8c3b7"
+EXECUTION_ADAPTORS = (ADAPTOR_REVISION, DEEPSWE_ADAPTOR)
 
 
 if __package__:
@@ -74,11 +76,12 @@ def check_tool_environment(config):
         result = subprocess.run(
             [
                 sys.executable,
-                "-m",
-                "autoeval_adaptor.cli",
+                "-c",
+                "from autoeval_adaptor.cli import main; raise SystemExit(main())",
                 "--config",
                 str(path),
                 "--preflight-only",
+                *(["--local"] if installed_revision("autoeval-benchmark-adaptor") == DEEPSWE_ADAPTOR else []),
             ],
             capture_output=True,
             check=False,
@@ -268,7 +271,15 @@ def preflight(tasks=None):
     cpu = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count()
     versions = installed_tool_versions()
     planner_ready = versions["planner"]["actual"] == PLANNER_REVISION
-    adaptor_ready = versions["adaptor"]["actual"] == ADAPTOR_REVISION
+    actual_adaptor = versions["adaptor"]["actual"]
+    adaptor_ready = actual_adaptor in EXECUTION_ADAPTORS
+    if tasks:
+        expected = {task["compilation"].get("adaptor_revision", ADAPTOR_REVISION) for task in tasks}
+        adaptor_ready = adaptor_ready and expected == {actual_adaptor}
+        if len(expected) == 1:
+            versions["adaptor"]["expected"] = next(iter(expected))
+    elif adaptor_ready:
+        versions["adaptor"]["expected"] = actual_adaptor
     # Respect container cgroup limits rather than treating the host as available capacity.
     cpu_max = Path("/sys/fs/cgroup/cpu.max")
     if cpu_max.exists():
@@ -380,8 +391,8 @@ def validate_spec(spec):
             raise ValueError("Unknown adaptor fields")
         config = spec["compilation"].get("config", {})
         perf = config.get("subcommand") in {"agentx", "llm_perf"} and config.get("params", {}).get("kind") in {"agentx", "inference"}
-        revision = performance_adapter.adapter_digest() if perf else ADAPTOR_REVISION
-        if spec["compilation"]["adaptor_revision"] != revision:
+        allowed_revisions = (performance_adapter.adapter_digest(),) if perf else EXECUTION_ADAPTORS
+        if spec["compilation"]["adaptor_revision"] not in allowed_revisions:
             raise ValueError("Unpinned adaptor")
         if "skip_aisbench_warmup" in spec and (
             spec["skip_aisbench_warmup"] is not True
@@ -1019,7 +1030,7 @@ def execute(folder, spec):
         if config["subcommand"] in {"agentx", "llm_perf"} and config["params"].get("kind") in {"agentx", "inference"}:
             verify_tool(spec)
             return performance_adapter.execute(config["params"], folder, key)
-        if installed_revision("autoeval-benchmark-adaptor") != ADAPTOR_REVISION:
+        if installed_revision("autoeval-benchmark-adaptor") != spec["compilation"]["adaptor_revision"]:
             raise ValueError("Adaptor revision mismatch")
         verify_tool(spec)
         config = json.loads(json.dumps(spec["compilation"]["config"]))
@@ -1032,6 +1043,8 @@ def execute(folder, spec):
         config["params"]["work_dir"] = str(output)
         config_path = private / "private-config.json"
         command = ["autoeval-adaptor", "--config", str(config_path)]
+        if spec["compilation"]["adaptor_revision"] == DEEPSWE_ADAPTOR:
+            command.append("--local")
         runtime = spec["compilation"].get("runtime_config", {})
         if set(runtime) - {"execution", "datasets_dir", "container_name"}:
             raise ValueError("Unsupported nested runtime settings")

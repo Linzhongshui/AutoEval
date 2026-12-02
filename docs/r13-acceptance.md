@@ -155,3 +155,18 @@ PEIR、AgentX 两项真实 SSH 契约复跑均通过。独立数据库全量回�
 | host-socket 原生 Oracle | 113 个固定 Case 镜像 ID 全部匹配。`abs-module-cache-flags` 完成 1 个 trial、异常 0，reward=1，修复测试 20/20、回归测试 3/3。生产同样的 Compose 作用域规则用于本次原生检查。 |
 
 候选与基镜像、现网镜像的 `pip check` 均返回完全相同的既有冲突：缺少 `pathlib`，以及 BFCL/tenacity、Google 系列包/protobuf、google-auth、setuptools 的版本约束冲突。该结果不是本次重建新增，但仍不满足本次发布门禁。因此通用私有 daemon 的完整 nop trial、候选资源灰度预检、Worker 同次归档和并发取消复验未继续执行，现网模板未切换，真实模型调用为 0。
+
+## 2026-12-02 原生 DeepSWE 候选验收
+
+在 Windows 工作站的 Docker Desktop Linux AMD64 引擎，按[构建入口](deepswe-task-deployment.md#原生-deepswe-构建)从上游 agent-runtime 构建三套候选。镜像的完整 ID、父镜像和实际导出的 tar SHA-256 见[候选制品清单](../deploy/executors/deepswe/native/release.json)。
+
+| 检查 | 实际结果 |
+| --- | --- |
+| 构建输入 | 三个源码包在 Windows 和 Linux 从同一组 Git 对象生成，逐字节一致。锁中两个构建/运行 wheel 按完整文件名及摘要校验。改动源码内容、替换同名 wheel、只提供其他版本 wheel 均在安装前被拒绝。 |
+| 镜像身份 | 三个镜像均实测 AISBench `eb8e0522`、Harbor `093778bf`（0.21.0）、Adaptor `db6bf10c`。factory 均返回上游 `harbor.agents.installed.mini_swe_agent.MiniSweAgent`。没有从旧 DeepSWE 镜像复制代码或 wheel。 |
+| 真实 Case、模拟模型 | 作业 `8d6ed5ed-78e1-4003-933c-f54f41b15e3f` 使用候选 host-socket 镜像、本地专用模板参数及固定的 `abs-module-cache-flags` Case 镜像（ID `85f743fa…`）。资源预检返回 `execution_ready=true`，数据集阻塞项为空，独立规划器未随本次直连试验装载。任务容器使用 Harbor 原生依赖包安装协议，加载 124 个锁定 Python 包。Agent 向 Case 自身回环地址的模拟服务发起一次 Chat Completions 请求。真实模型调用为 0。 |
+| 计分与归档 | 模拟响应直接提交空改动。Adaptor 退出码 0，1 个 trial 完成，异常 0；原生 reward 为 0，修复测试 0/20、回归测试 3/3。通过平台归档函数写入独立 PostgreSQL 和持久化 MinIO；同键复投结果一致，回读原始字节 SHA-256 为 `cf7d752fa8e81e8c27ce669ad01a3868985bb8ecbd02b6b7157a182cb4918b2c`。按本作业的两个 Compose 标签复查，容器、网络和卷残留均为 0。 |
+| 仓库回归 | 迁移隔离 PostgreSQL 后运行默认 pytest，同时提供锁定的上游 Adaptor checkout，630 项通过、241 项按前置条件跳过。另在隔离 PostgreSQL 与持久化 MinIO 上运行归档幂等专项，1 项通过。后端 Ruff、前端模块边界和生产构建通过。 |
+| 发布门禁 | 基镜像与三套候选的 `pip check` 各返回同样的 11 项依赖问题，涉及 BFCL、tenacity、protobuf、google-auth 和 setuptools。候选保留为未晋级状态。SSH 节点部署、线上模板切换、真实模型及完整数据集测评均未执行。 |
+
+历史 issue 38 制品镜像 ID 为 `sha256:31bd3acc6fdb13a9893b7570a511e4bdc9e4b6aed66a1dc674c1113cf72b0d17`，归档 SHA-256 为 `78c34c03a06382b859ac4a543846b001d564f1a881eeba96f096865412b8ef00`，供冻结任务追溯。

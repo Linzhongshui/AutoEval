@@ -3,6 +3,7 @@ import copy
 
 from fastapi import HTTPException
 
+from autoeval.catalog.adaptor_versions import EXECUTION_ADAPTORS
 from autoeval.catalog.datasets import DatasetManifest, read_manifest
 from autoeval.catalog.standard_inputs import StandardInputCompilation, StandardInputVersion
 from autoeval.planning.planning_engine import PLANNER_REVISION, apply_concurrency, selected_samples
@@ -68,7 +69,7 @@ async def resolve_inputs(session, settings, body, *, preflight=False, preview=Fa
                 allocate_resource(candidates, resource_ids)
         if (
             not compiled.get("input_ready")
-            or compiled.get("adaptor_revision") != "955089ab32ef696c231d628f5ad0d9da28f430c4"
+            or compiled.get("adaptor_revision") not in EXECUTION_ADAPTORS
         ):
             raise HTTPException(422, "Compilation is blocked or uses an unsupported adaptor")
         if (compiled.get("credential_binding") or {}).get("target_id") != str(body.target_id):

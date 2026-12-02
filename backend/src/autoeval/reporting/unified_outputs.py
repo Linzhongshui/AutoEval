@@ -229,9 +229,11 @@ async def archive_output(
     default_dataset=None,
     *,
     append_attempts=False,
+    adaptor_revision=CURRENT_ADAPTOR,
 ):
     try:
         cases, summary = parse_output(raw, expected, default_dataset)
+        summary["adaptor_revision"] = adaptor_revision
     except ValueError as exc:
         raise InvalidUnifiedOutput(str(exc)) from exc
     sha = hashlib.sha256(raw).hexdigest()

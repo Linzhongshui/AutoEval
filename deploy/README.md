@@ -24,21 +24,10 @@
 | [性能评测](executors/aisbench/performance.Dockerfile) | 带 `.git` 的 AISBench 842d0dd6 checkout；配方指定含 AgentX 的基础镜像 | `autoeval/performance:842d0dd6`。运行 `python3 -m ais_bench.benchmark.cli.main --help`。完整命令见[性能测评](../docs/performance-evaluation.md)。 |
 | [Harbor Agent 适配](executors/harbor/Dockerfile.aisbench-harbor-agent) | `deploy/executors/harbor`；固定的 accuracy-platform-linux 与 agent-platform-linux 镜像 | `autoeval/aisbench-harbor:d97a8e7-f59cb89-agent-container-fix`。运行 `/opt/venvs/harbor/bin/python -c 'from automationbench_adapter.agent import AutomationBenchOfficialAgent'`。 |
 | [R13 基础 runner](executors/harbor/Dockerfile.r13-base) | 仓库根；传入带私有 daemon 的 `HARBOR_BASE` 和 R13 的 `ADAPTOR_IMAGE` | 派生配方使用 `autoeval/r13-harbor:locked-cli-runtime-path`。运行 `autoeval-adaptor --help`，检查含 `--preflight-only`。[后端说明](../backend/README.md) |
-| [R13 派生 runner](executors/harbor/Dockerfile.r13-runner) | `deploy/executors/harbor`；使用 R13 基础 runner 与 Harbor Agent 适配镜像、本目录 Agent 和网络模块，以及 `egress/` 补丁 | `autoeval/r13-harbor:egress-timeouts-v1`。运行 `/opt/venvs/harbor/bin/python -c 'from harbor.agents.installed.deepswe_offline_agent import OfflineMiniSweAgent'`。目标 UID、GID、模型 origin 和节点 helper 的命令见 [R13 发布与回滚](../docs/deepswe-task-deployment.md#r13-发布与回滚)。 |
-| [DeepSWE e968d1b](executors/deepswe/e968d1b/Dockerfile) | 空暂存目录；复制版本目录中的配方、Agent、runner 补丁及已核验的 `wheels/`，基础镜像为 20261126 版 | 离线 Mini-SWE 执行镜像。按[版本说明](executors/deepswe/e968d1b/README.md)在断网容器运行 `python /tmp/verify.py`，检查安装和复用。 |
-| [DeepSWE egress runner](executors/harbor/egress/Dockerfile.runner) | `deploy/executors/harbor/egress`；使用 DeepSWE issue38 固定镜像、补丁和发布清单 | `autoeval/deepswe:offline-e968d1b-egress-v1`。按 [egress 本地回归](executors/harbor/egress/README.md#本地回归)挂载验证脚本与测试引擎 socket，运行 `python /tmp/verify.py`。 |
+| [原生 DeepSWE](executors/deepswe/native/Dockerfile) | 锁定的上游运行时、AISBench、Harbor 和 Adaptor。基镜像、源码与 wheels 均按摘要校验 | 通用、DeepSWE、host-socket 三套镜像。见[离线构建与预检](../docs/deepswe-task-deployment.md#原生-deepswe-构建)。 |
 | [egress sidecar](executors/harbor/egress/sidecar/Dockerfile) | [build_sidecar.py](executors/harbor/egress/build_sidecar.py) 从同目录清单核对基础镜像 ID，以 `sidecar/` 的副本为上下文并固定时间戳 | `autoeval/harbor-egress:timeouts-v1-amd64`。运行 `python deploy/executors/harbor/egress/build_sidecar.py`，输出 ID 须与清单相符。 |
 | [SSH 模拟器](fixtures/ssh-sim/ssh-sim.Dockerfile) | `deploy/fixtures/ssh-sim`；Python 3.12 镜像及系统 OpenSSH 软件包 | 本地开发镜像 `autoeval-ssh-sim:local`。模拟器启动后运行 `docker exec autoeval-ssh-sim sshd -t`。 |
 
 ### R13 Harbor 的构建顺序
 
-```mermaid
-flowchart LR
-    A["R13 准确率镜像"] --> B["R13 基础 runner"]
-    H["Harbor 基础镜像"] --> B
-    C["accuracy-platform 与 agent-platform 镜像"] --> D["Harbor Agent 适配镜像"]
-    B --> R["R13 派生 runner"]
-    D --> R
-```
-
-安装到节点时，保留已登记的 helper 名称、同目录依赖和执行权限；发布和回退按镜像完整 ID 核对。
+当前 DeepSWE 使用上游 agent-runtime 构建通用 Runner，然后加入离线 Agent 依赖包，最后派生 host-socket Runner。安装到节点时按构建输出 `images.json` 核对完整镜像 ID 和归档摘要。

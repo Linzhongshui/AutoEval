@@ -586,13 +586,8 @@ async def execute_monitored_gpqa(run_id: str):
             from autoeval.reporting.task_reports import native_summary_accuracy
 
             parsed, _ = parse_output(raw, expected)
-            latest = {}
-            for case in parsed:
-                key = case["sample_id"]
-                if key not in latest or case["attempt_no"] > latest[key]["attempt_no"]:
-                    latest[key] = case
             accuracy = native_summary_accuracy(
-                native, {"compilation": {"config": config}}, latest, summary
+                native, {"compilation": {"config": config}}, parsed, summary
             )
             native_summary = accuracy is not None
         if complete and not math.isclose(native["total_score"] * 100, accuracy, abs_tol=0.01):

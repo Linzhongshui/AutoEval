@@ -307,6 +307,28 @@ def test_deepswe_partial_uses_verified_native_total_and_preserves_legacy_summary
     assert tr.scored_summary(canonical_manifest(mismatch), task)["accuracy"] is None
 
 
+def test_harbor_native_summary_requires_every_frozen_trial():
+    body, task = deep_swe()
+    task["attempts"] = 2
+    assert tr.scored_summary(canonical_manifest(body), task)["accuracy"] is None
+
+    # The second trial succeeds even for the sample whose first trial failed.
+    second = [{**case, "attempt": 2, "status": "success", "score": 1} for case in body["cases"]]
+    body["cases"].extend(second)
+    body["case_count"] = 226
+    body["summary"].update(total_count=226, n_total_trials=226)
+    body["summary"]["reward_distribution"][0]["count"] += 113
+    body["total_score"] = round(192 / 226, 4)
+    summary = tr.scored_summary(canonical_manifest(body), task)
+    assert summary["metric_conversion"] == "verified_native_summary"
+    assert summary["accuracy"] == pytest.approx(body["total_score"] * 100)
+    assert summary["validity"] == "partial"
+
+    # The aggregate still balances when one sample gets its neighbour's trial.
+    second[0].update(case_id=second[1]["case_id"], attempt=3)
+    assert tr.scored_summary(canonical_manifest(body), task)["accuracy"] is None
+
+
 @pytest.mark.parametrize("dataset", ["GPQA", "MMMU-Pro"])
 def test_llm_partial_uses_native_full_manifest_denominator(dataset):
     body, task = llm_partial(dataset)
@@ -366,6 +388,11 @@ def test_native_summary_rejects_unverified_partial_results(problem):
 
 
 async def test_native_summary_republish_preserves_history_rounds_and_integrity(monkeypatch):
+    from unittest.mock import MagicMock
+
+    from autoeval.evaluation import resume_finish
+    from autoeval.reporting import follow_up_reports
+
     body, task = deep_swe()
     frozen = {
         "remote_model": "model",
@@ -479,11 +506,65 @@ async def test_native_summary_republish_preserves_history_rounds_and_integrity(m
     )
     assert previous_again is source and again is report and len(reports) == 2
 
-    follow_up_body = copy.deepcopy(objects[report.object_key])
-    follow_up_body.pop("report_revision")
-    later = await tr.publish_follow_up_report(session, None, run.id, 2, snap, follow_up_body)
+    # Run the ordinary case-retry finalizer against the republished first round.
+    shard_id = uuid.uuid4()
+    records = []
+
+    def add_record(case, attempt, collection=None):
+        key = f"case/{case['case_id']}/{attempt}"
+        evidence = {
+            "schema_version": "unified-case.v1",
+            "dataset_key": task["dataset"],
+            "sample_id": case["case_id"],
+            "attempt_no": attempt,
+            "raw": case,
+        }
+        objects[key] = evidence
+        records.append(
+            SimpleNamespace(
+                id=uuid.uuid4(),
+                dataset_key=task["dataset"],
+                sample_id=case["case_id"],
+                attempt_no=attempt,
+                state=case["status"],
+                object_key=key,
+                sha256=tr.checksum(evidence),
+                tool_metadata={"execution_collection_key": collection},
+            )
+        )
+
+    for case in body["cases"]:
+        add_record(case, 1)
+    failed = next(case for case in body["cases"] if case["status"] == "failed")
+    add_record({**failed, "status": "success", "score": 1}, 2, f"round-shard:{shard_id}")
+    child = SimpleNamespace(
+        id=shard_id,
+        state="succeeded",
+        summary={"validity": "complete"},
+        payload={"dataset": task["dataset"], "samples": [{"sample_id": failed["case_id"]}]},
+    )
+    retry = SimpleNamespace(id=uuid.uuid4(), number=2, operation="case_retry", state="running")
+    run.cancel_requested_at = None
+    db = MagicMock()
+    db.__aenter__.return_value = db
+    db.get_one = AsyncMock(return_value=run)
+    db.scalar = AsyncMock(side_effect=[retry, snap, report])
+    db.scalars = AsyncMock(side_effect=[records, reports])
+    db.flush = AsyncMock()
+    db.add.side_effect = reports.append
+    monkeypatch.setattr(follow_up_reports, "read_manifest", tr.read_manifest)
+    monkeypatch.setattr(follow_up_reports, "write_manifest", tr.write_manifest)
+    monkeypatch.setattr(resume_finish, "advance_run", AsyncMock())
+    await resume_finish.finish_round(lambda: db, None, run.id, retry.id, frozen, [child], False)
+    later = reports[-1]
+    assert retry.state == "completed"
     assert later.version == 3 and later.execution_round == 2
     assert later.is_current and not report.is_current
+    index = objects[later.object_key]["datasets"][0]["case_index"]
+    inherited = {entry["sample_id"]: entry["attempts"][0]["id"] for entry in index}
+    assert inherited == {record.sample_id: str(record.id) for record in records}
+    assert all(len(entry["attempts"]) == 1 for entry in index)
+    assert await report_evidence_status(None, later, run, snap) == "verified"
 
 
 async def test_postgres_append_only_recovery(monkeypatch):

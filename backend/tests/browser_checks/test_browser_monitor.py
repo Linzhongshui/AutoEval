@@ -339,11 +339,21 @@ def test_summary_cards_show_chinese_validity_and_preserve_zero(browser_page, val
     expect(cards.locator("dd")).to_have_text(expected)
 
 
-@pytest.mark.parametrize("scores,expected", [([69.03], "69.03%"), ([0], "0.00%"), ([69.03, 50], "—")])
-def test_summary_uses_single_native_dataset_score_without_aggregating(browser_page, scores, expected):
+@pytest.mark.parametrize(("scores", "report_status", "dataset_status", "expected"), [
+    ([69.03], "verified", "verified", "69.03%"),
+    ([0], "verified", "verified", "0.00%"),
+    ([69.03, 50], "verified", "verified", "—"),
+    ([69.03], "invalid", "verified", "—"),
+    ([69.03], "verified", "missing", "—"),
+])
+def test_summary_uses_single_native_dataset_score_without_aggregating(
+    browser_page, scores, report_status, dataset_status, expected
+):
     page, url, _ = browser_page
     page.add_init_script(FIXTURE.read_text(encoding="utf-8") + f"""
         window.detail.state = 'failed';
+        window.reportEvidenceStatus = '{report_status}';
+        window.datasetEvidenceStatus = '{dataset_status}';
         window.detail.snapshot.sample_count = 113;
         window.detail.report.validity = 'partial';
         window.detail.report.summary = {{
@@ -365,7 +375,8 @@ def test_summary_uses_single_native_dataset_score_without_aggregating(browser_pa
     rows = page.get_by_role("region", name="数据集执行结果").locator("tbody tr")
     expect(rows).to_have_count(len(scores))
     for index, score in enumerate(scores):
-        expect(rows.nth(index).locator("td").nth(3)).to_have_text(f"{score:.2f}%")
+        value = f"{score:.2f}%" if report_status == dataset_status == "verified" else "—"
+        expect(rows.nth(index).locator("td").nth(3)).to_have_text(value)
 
 
 def test_summary_shortcuts_reset_filters_and_preserve_attempt_metadata(browser_page):

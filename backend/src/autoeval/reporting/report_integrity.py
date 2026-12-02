@@ -112,6 +112,7 @@ async def verified_report_body(settings, report, run, snapshot, *, verify_perfor
                             canonical_manifest(raw),
                             task,
                             require_attempt_group=follow_up,
+                            legacy_latest_attempt="incomplete_attempt_groups" not in d["summary"],
                             allow_partial_native=d["summary"].get("metric_conversion")
                             == "verified_native_summary",
                             # Replay the scoring semantics used when the immutable report was built.

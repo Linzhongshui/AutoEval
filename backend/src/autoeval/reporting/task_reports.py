@@ -60,8 +60,8 @@ def _number_in_range(value, minimum, maximum):
     return type(value) in (int, float) and math.isfinite(value) and minimum <= value <= maximum
 
 
-def _valid_native_cases(latest, *, binary):
-    for case in latest.values():
+def _valid_native_cases(cases, *, binary):
+    for case in cases:
         score = case["score"]
         if case["status"] == "success":
             if not _number_in_range(score, 0, 1) or (binary and score not in (0, 1)):
@@ -71,12 +71,11 @@ def _valid_native_cases(latest, *, binary):
     return True
 
 
-def native_summary_accuracy(body, task, latest, summary, *, require_attempt_group=False):
+def native_summary_accuracy(body, task, cases, summary):
     """Return a native score only when it covers the exact frozen manifest."""
     expected = summary.get("expected_cases")
     if (
-        require_attempt_group
-        or summary.get("validity") != "partial"
+        summary.get("validity") != "partial"
         or summary.get("score_source") != "ais_bench_results_json"
         or body.get("tool") != "ais_bench"
         or body.get("subcommand") != task["compilation"]["config"].get("subcommand")
@@ -84,14 +83,18 @@ def native_summary_accuracy(body, task, latest, summary, *, require_attempt_grou
         or expected <= 0
         or summary.get("observed_cases") != expected
         or summary.get("missing_cases") != 0
-        or summary.get("attempt_count") != expected
-        or len(latest) != expected
     ):
         return None
     native = body.get("summary")
     if not isinstance(native, dict):
         return None
     command = body["subcommand"]
+    attempts = task.get("attempts", 1) if command == "harbor_agent" else 1
+    counts = Counter(case["sample_id"] for case in cases)
+    if len(counts) != expected or any(count != attempts for count in counts.values()):
+        return None
+    if any(case["attempt_no"] > attempts for case in cases):
+        return None
     if command == "llm_accuracy":
         datasets = native.get("datasets")
         if not isinstance(datasets, list) or len(datasets) != 1:
@@ -105,17 +108,17 @@ def native_summary_accuracy(body, task, latest, summary, *, require_attempt_grou
             )
             or type(dataset.get("failed_count")) is not int
             or dataset["failed_count"] != summary["failed_cases"]
-            or not _valid_native_cases(latest, binary=True)
+            or not _valid_native_cases(cases, binary=True)
         ):
             return None
         accuracy = dataset.get("raw_accuracy")
         if not _number_in_range(accuracy, 0, 100):
             return None
-        correct = sum(case["score"] for case in latest.values() if case["status"] == "success")
+        correct = sum(case["score"] for case in cases if case["status"] == "success")
         if not math.isclose(accuracy, 100 * correct / expected, rel_tol=0, abs_tol=1e-8):
             return None
         return accuracy
-    if command != "harbor_agent" or not _valid_native_cases(latest, binary=False):
+    if command != "harbor_agent" or not _valid_native_cases(cases, binary=False):
         return None
     total = body.get("total_score")
     trials = native.get("n_total_trials")
@@ -124,12 +127,12 @@ def native_summary_accuracy(body, task, latest, summary, *, require_attempt_grou
     if (
         not _number_in_range(total, 0, 1)
         or type(trials) is not int
-        or trials != expected
+        or trials != expected * attempts
         or type(errors) is not int
-        or errors != summary["failed_cases"]
+        or errors != sum(case["status"] != "success" for case in cases)
         or (
             native.get("total_count") is not None
-            and (type(native.get("total_count")) is not int or native["total_count"] != expected)
+            and (type(native.get("total_count")) is not int or native["total_count"] != trials)
         )
         or not isinstance(distribution, list)
     ):
@@ -147,11 +150,11 @@ def native_summary_accuracy(body, task, latest, summary, *, require_attempt_grou
         ):
             return None
         rewards[score] = count
-    observed = Counter(case["score"] for case in latest.values() if case["status"] == "success")
-    if dict(observed) != rewards or sum(rewards.values()) + errors != expected:
+    observed = Counter(case["score"] for case in cases if case["status"] == "success")
+    if dict(observed) != rewards or sum(rewards.values()) + errors != trials:
         return None
     reward_sum = sum(score * count for score, count in rewards.items())
-    if not math.isclose(total, round(reward_sum / expected, 4), rel_tol=0, abs_tol=1e-9):
+    if not math.isclose(total, round(reward_sum / trials, 4), rel_tol=0, abs_tol=1e-9):
         return None
     return total * 100
 
@@ -163,6 +166,7 @@ def scored_summary(
     require_attempt_group=False,
     legacy_deepswe_scores=False,
     allow_partial_native=True,
+    legacy_latest_attempt=False,
 ):
     cases, summary = parse_output(
         raw,
@@ -179,22 +183,30 @@ def scored_summary(
             latest[case["sample_id"]] = case
     scores = [c["score"] for c in latest.values()]
     metric_conversion = "verified_case_accuracy"
-    if require_attempt_group:
+    harbor = task["compilation"]["config"].get("subcommand") == "harbor_agent"
+    required = task.get("attempts", 1)
+    multi_trial = (
+        harbor
+        and not legacy_latest_attempt
+        and (required > 1 or any(case["attempt_no"] > 1 for case in latest.values()))
+    )
+    if require_attempt_group or multi_trial:
         successful_attempts = Counter(
             case["sample_id"]
             for case in cases
             if case["status"] == "success" and case["score"] is not None
         )
         observed_attempts = Counter(case["sample_id"] for case in cases)
-        required = task["attempts"]
         incomplete_groups = sum(
-            observed_attempts[sample_id] != required or successful_attempts[sample_id] != required
-            for sample_id in latest
+            observed_attempts[sample_id] != required
+            or successful_attempts[sample_id] != required
+            or (not require_attempt_group and last["attempt_no"] > required)
+            for sample_id, last in latest.items()
         )
         summary["incomplete_attempt_groups"] = incomplete_groups
-        if incomplete_groups:
+        if incomplete_groups and (require_attempt_group or successful_attempts):
             summary["validity"] = "partial"
-        if task["compilation"]["config"]["subcommand"] == "harbor_agent":
+        if harbor:
             # The pinned adaptor averages trial scores. A fixed number of trials
             # per sample gives every sample the same weight across shards.
             scores = [case["score"] for case in cases]
@@ -203,10 +215,8 @@ def scored_summary(
         type(v) in (int, float) and v in (0, 1) for v in scores
     )
     native_accuracy = (
-        native_summary_accuracy(
-            json.loads(raw), task, latest, summary, require_attempt_group=require_attempt_group
-        )
-        if allow_partial_native and not verified
+        native_summary_accuracy(json.loads(raw), task, cases, summary)
+        if allow_partial_native and not require_attempt_group and not verified
         else None
     )
     scored = verified or native_accuracy is not None
@@ -430,6 +440,8 @@ async def publish_task_report(session, settings, run_id, *, revision_ids=()):
             summary = scored_summary(
                 canonical_manifest(body),
                 task,
+                legacy_latest_attempt=prior is not None
+                and "incomplete_attempt_groups" not in prior,
                 legacy_deepswe_scores=(
                     prior is not None and "verifier_apply_failed_attempts" not in prior
                 ),

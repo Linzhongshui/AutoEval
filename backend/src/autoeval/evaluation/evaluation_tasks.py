@@ -490,11 +490,12 @@ async def project_follow_up_detail(session, run_id, data, tasks):
         }
         summary.update(summaries[name])
         dataset["summary"] = with_terminal_progress(summary, len(task["samples"]))
-        dataset["state"] = (
-            "succeeded"
-            if summary["validity"] == "complete"
-            else ("cancelled" if data["state"] == "cancelled" else "failed")
-        )
+        if current is not None:
+            dataset["state"] = (
+                "succeeded"
+                if summary["validity"] == "complete"
+                else ("cancelled" if data["state"] == "cancelled" else "failed")
+            )
 
     if current is None:
         for task in tasks:

@@ -88,7 +88,8 @@ def test_frozen_sample_count(snapshot, expected):
     assert planned_sample_count(snapshot) == expected
 
 
-async def test_initial_detail_projects_current_native_dataset_summary():
+@pytest.mark.parametrize("validity", ["partial", "complete"])
+async def test_initial_detail_projects_current_native_dataset_summary(validity):
     from unittest.mock import AsyncMock
 
     from autoeval.evaluation.evaluation_tasks import project_follow_up_detail
@@ -101,7 +102,7 @@ async def test_initial_detail_projects_current_native_dataset_summary():
                     "dataset_key": "DeepSWE",
                     "summary": {
                         "accuracy": 69.03,
-                        "validity": "partial",
+                        "validity": validity,
                         "observed_cases": 1,
                         "expected_cases": 1,
                     },

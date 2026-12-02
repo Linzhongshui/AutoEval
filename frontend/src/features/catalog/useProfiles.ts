@@ -25,6 +25,9 @@ export function useProfiles(enabled = true) {
             persistedVersion: item.version,
             versions: [item.version_label],
             items: Object.keys(item.items),
+            createdBy: item.created_by,
+            createdAt: item.created_at,
+            updatedAt: item.updated_at,
             data: { [item.version_label]: item.items as Record<string, Param> },
             provenance: { [item.version_label]: { url: item.source_url, revision: item.source_revision, sha256: item.source_sha256 } },
           });

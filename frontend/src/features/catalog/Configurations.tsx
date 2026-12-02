@@ -11,11 +11,12 @@ import { baseParams } from "../evaluation/logic";
 import { DatasetTree } from "./datasetTree";
 import { ParameterCards } from "./parameterCards";
 
-export function Configurations({ profiles, setProfiles, go, notify }: {
+export function Configurations({ profiles, setProfiles, go, notify, viewer }: {
   profiles: Profile[];
   setProfiles: (p: Profile[]) => void;
   go: (p: string) => void;
   notify: (s: string) => void;
+  viewer?: { provider: string; login: string };
 }) {
   const [catalogNames, setCatalogNames] = useState<string[]>([]);
   const [catalogError, setCatalogError] = useState("");
@@ -29,6 +30,7 @@ export function Configurations({ profiles, setProfiles, go, notify }: {
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(5);
   const [query, setQuery] = useState("");
+  const [owner, setOwner] = useState("all");
   const [versions, setVersions] = useState<Record<string, string>>({});
   const [editing, setEditing] = useState<Profile | null>(null);
   const [active, setActive] = useState("GPQA");
@@ -47,11 +49,14 @@ export function Configurations({ profiles, setProfiles, go, notify }: {
     ? officialVersion
     : standardVersions[0] || "";
   const officialRows = profiles.filter((p) => p.official && p.versions.includes(currentOfficialVersion));
+  // 配置列表一次取回后在本地分页，因此“只看我”也在这里过滤。
+  const myLabels = viewer ? [`${viewer.provider}:${viewer.login}`, viewer.login] : [];
   const filtered = (kind === "历史标准配置" ? officialRows : profiles.filter((p) => !p.official))
+    .filter((p) => owner !== "mine" || (!!p.createdBy && myLabels.includes(p.createdBy)))
     .filter((p) => [p.name, p.source, p.model, p.modelId].join(" ").toLowerCase().includes(query.toLowerCase()));
   const pageCount = Math.max(1, Math.ceil(filtered.length / pageSize));
   const currentPage = Math.min(page, pageCount);
-  useEffect(() => setPage(1), [kind, currentOfficialVersion, query]);
+  useEffect(() => setPage(1), [kind, currentOfficialVersion, query, owner]);
 
   const open = (p: Profile) => {
     setEditing({ ...p, items: [...p.items] });
@@ -81,6 +86,11 @@ export function Configurations({ profiles, setProfiles, go, notify }: {
       </Note>
       <div className="config-toolbar">
         <input aria-label="搜索配置" placeholder="搜索配置名称或来源" value={query} onChange={(e) => setQuery(e.target.value)} />
+        <label className="select-field"><span>创建人</span>
+          <select aria-label="配置创建人筛选" value={owner} onChange={(e) => setOwner(e.target.value)}>
+            <option value="all">所有人</option><option value="mine">只看我</option>
+          </select>
+        </label>
         <button className="primary" onClick={() => open({
           id: "new", name: "新配置", source: "未保存", official: false, versions: [], items: ["GPQA"],
         })}>新建配置</button>
@@ -105,7 +115,8 @@ export function Configurations({ profiles, setProfiles, go, notify }: {
         <div className="table-wrap">
           <table>
             <thead><tr>{[
-              "配置名称", "模型标识", "配置来源", ...(kind === "自定义配置" ? ["配置版本"] : []), "数据集", "操作",
+              "配置名称", "模型标识", "配置来源", "创建人", "创建时间", "更新时间",
+              ...(kind === "自定义配置" ? ["配置版本"] : []), "数据集", "操作",
             ].map((h) => <th key={h}>{h}</th>)}</tr></thead>
             <tbody>
               {filtered.slice((currentPage - 1) * pageSize, currentPage * pageSize).map((p) => (
@@ -113,6 +124,9 @@ export function Configurations({ profiles, setProfiles, go, notify }: {
                   <td>{p.name}</td>
                   <td>{p.modelId || "未关联模型"}</td>
                   <td>{p.source}</td>
+                  <td>{p.createdBy ? p.createdBy.replace(/^[^:]*:/, "") : "—"}</td>
+                  <td>{p.createdAt ? new Date(p.createdAt).toLocaleString("zh-CN") : "—"}</td>
+                  <td>{p.updatedAt ? new Date(p.updatedAt).toLocaleString("zh-CN") : "—"}</td>
                   {kind === "自定义配置" && (
                     <td>
                       <select aria-label={`${p.name}版本`} value={versions[p.id] || p.versions[0]} onChange={(e) => setVersions({ ...versions, [p.id]: e.target.value })}>

@@ -51,6 +51,8 @@ export type Report = {
   validity: string;
   evidence_status: string;
   created_at: string;
+  updated_at: string;
+  created_by: string;
   summary: Summary & { dataset_results?: { dataset_key: string; summary: Summary & { validity?: string } }[] };
   sha256: string;
   snapshot_sha256: string;

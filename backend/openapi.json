@@ -3127,6 +3127,16 @@
               "default": false,
               "title": "Include Test"
             }
+          },
+          {
+            "name": "mine",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Mine"
+            }
           }
         ],
         "responses": {
@@ -3960,6 +3970,16 @@
               "type": "boolean",
               "default": false,
               "title": "Include Test"
+            }
+          },
+          {
+            "name": "mine",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Mine"
             }
           }
         ],
@@ -6426,6 +6446,16 @@
               ],
               "title": "Task Type"
             }
+          },
+          {
+            "name": "mine",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Mine"
+            }
           }
         ],
         "responses": {
@@ -7902,6 +7932,18 @@
             "type": "string",
             "title": "Content Hash"
           },
+          "created_by": {
+            "type": "string",
+            "title": "Created By"
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "title": "Updated At"
+          },
           "source_url": {
             "anyOf": [
               {
@@ -7975,6 +8017,9 @@
           "version_label",
           "kind",
           "content_hash",
+          "created_by",
+          "created_at",
+          "updated_at",
           "source_url",
           "source_revision",
           "source_sha256",
@@ -8274,6 +8319,18 @@
           "content_hash": {
             "type": "string",
             "title": "Content Hash"
+          },
+          "created_by": {
+            "type": "string",
+            "title": "Created By"
+          },
+          "created_at": {
+            "type": "string",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "title": "Updated At"
           }
         },
         "type": "object",
@@ -8281,7 +8338,10 @@
           "id",
           "config_key",
           "version",
-          "content_hash"
+          "content_hash",
+          "created_by",
+          "created_at",
+          "updated_at"
         ],
         "title": "CreatedConfig"
       },
@@ -11436,6 +11496,14 @@
             "type": "string",
             "title": "Created At"
           },
+          "updated_at": {
+            "type": "string",
+            "title": "Updated At"
+          },
+          "created_by": {
+            "type": "string",
+            "title": "Created By"
+          },
           "validity": {
             "type": "string",
             "title": "Validity"
@@ -11559,6 +11627,8 @@
           "run_id",
           "execution_kind",
           "created_at",
+          "updated_at",
+          "created_by",
           "validity",
           "evidence_status",
           "summary",
@@ -12357,6 +12427,14 @@
             "type": "string",
             "title": "Created At"
           },
+          "updated_at": {
+            "type": "string",
+            "title": "Updated At"
+          },
+          "created_by": {
+            "type": "string",
+            "title": "Created By"
+          },
           "report_id": {
             "anyOf": [
               {
@@ -12421,6 +12499,8 @@
           "id",
           "state",
           "created_at",
+          "updated_at",
+          "created_by",
           "report_id",
           "remote_model",
           "resource_kind",

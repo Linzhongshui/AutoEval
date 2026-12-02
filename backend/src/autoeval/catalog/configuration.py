@@ -4,7 +4,7 @@ import hashlib
 import json
 import uuid
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_serializer
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
@@ -16,6 +16,7 @@ from autoeval.catalog.models import (
     TestConfigItem,
     TestConfigVersion,
 )
+from autoeval.identity.guards import Principal, actor_label, owner_labels, require_user
 from autoeval.infrastructure.responses import Envelope, PageEnvelope
 
 
@@ -92,6 +93,9 @@ class ConfigListItem(BaseModel):
     version_label: str
     kind: str
     content_hash: str
+    created_by: str
+    created_at: str
+    updated_at: str
     source_url: str | None
     source_revision: str | None
     source_sha256: str | None
@@ -106,9 +110,20 @@ class CreatedConfig(BaseModel):
     config_key: str
     version: int
     content_hash: str
+    created_by: str
+    created_at: str
+    updated_at: str
 
 
 router = APIRouter(prefix="/api/autoeval/v1/test-configs", tags=["configuration"])
+
+# 列表与创建都需要当前登录身份：用于“只看我”过滤与记录创建人
+USER_GUARD = Depends(require_user)
+
+
+def _timestamp(value) -> str:
+    # 服务端默认值未回读时（如内存对象）没有时间，返回空串而不是报错。
+    return value.isoformat() if value else ""
 
 
 @router.get("/{config_id}/execution-spec", response_model=Envelope[ExecutionSpecData])
@@ -185,6 +200,8 @@ async def list_configs(
     limit: int = 100,
     config_id: uuid.UUID | None = None,
     include_test: bool = False,
+    mine: bool = False,
+    principal: Principal = USER_GUARD,
 ):
     if offset < 0 or not 1 <= limit <= 200:
         raise HTTPException(422, "Invalid pagination")
@@ -201,6 +218,9 @@ async def list_configs(
                         )
                     )
                     .where(TestConfigVersion.id == config_id if config_id else True)
+                    .where(
+                        TestConfigVersion.created_by.in_(owner_labels(principal)) if mine else True
+                    )
                     .order_by(TestConfigVersion.created_at.desc(), TestConfigVersion.id.desc())
                     .offset(offset)
                     .limit(limit + 1)
@@ -226,6 +246,10 @@ async def list_configs(
                     "version_label": v.version_label,
                     "kind": v.kind,
                     "content_hash": v.content_hash,
+                    "created_by": v.created_by,
+                    "created_at": _timestamp(v.created_at),
+                    # 配置版本行不可变，更新时间等同创建时间。
+                    "updated_at": _timestamp(v.created_at),
                     "source_url": v.source_url,
                     "source_revision": v.source_revision,
                     "source_sha256": v.source_sha256,
@@ -271,7 +295,9 @@ async def list_configs(
 
 
 @router.post("", status_code=201, response_model=Envelope[CreatedConfig])
-async def create_version(body: CreateConfig, request: Request):
+async def create_version(
+    body: CreateConfig, request: Request, principal: Principal = USER_GUARD
+):
     # The first configuration API writes custom revisions only. Standard source
     # import will be a separate privileged command; never trust client kind.
     values = {k: v.model_dump() for k, v in body.items.items()}
@@ -344,7 +370,7 @@ async def create_version(body: CreateConfig, request: Request):
                 version_label=body.version_label,
                 kind="custom",
                 content_hash=digest,
-                created_by="local-operator",
+                created_by=actor_label(principal),
             )
             session.add(version)
             await session.flush()
@@ -367,6 +393,9 @@ async def create_version(body: CreateConfig, request: Request):
                 "config_key": version.config_key,
                 "version": version.version,
                 "content_hash": digest,
+                "created_by": version.created_by,
+                "created_at": _timestamp(version.created_at),
+                "updated_at": _timestamp(version.created_at),
             }
     except IntegrityError as exc:
         raise HTTPException(

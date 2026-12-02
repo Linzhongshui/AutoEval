@@ -2447,6 +2447,12 @@ export interface components {
             kind: string;
             /** Content Hash */
             content_hash: string;
+            /** Created By */
+            created_by: string;
+            /** Created At */
+            created_at: string;
+            /** Updated At */
+            updated_at: string;
             /** Source Url */
             source_url: string | null;
             /** Source Revision */
@@ -2573,6 +2579,12 @@ export interface components {
             version: number;
             /** Content Hash */
             content_hash: string;
+            /** Created By */
+            created_by: string;
+            /** Created At */
+            created_at: string;
+            /** Updated At */
+            updated_at: string;
         };
         /** CredentialInput */
         CredentialInput: {
@@ -3721,6 +3733,10 @@ export interface components {
             execution_kind: string;
             /** Created At */
             created_at: string;
+            /** Updated At */
+            updated_at: string;
+            /** Created By */
+            created_by: string;
             /** Validity */
             validity: string;
             /** Evidence Status */
@@ -4064,6 +4080,10 @@ export interface components {
             state: string;
             /** Created At */
             created_at: string;
+            /** Updated At */
+            updated_at: string;
+            /** Created By */
+            created_by: string;
             /** Report Id */
             report_id: string | null;
             /** Remote Model */
@@ -6186,6 +6206,7 @@ export interface operations {
                 resource_kind?: string | null;
                 query?: string;
                 include_test?: boolean;
+                mine?: boolean;
             };
             header?: never;
             path?: never;
@@ -6707,6 +6728,7 @@ export interface operations {
                 limit?: number;
                 config_id?: string | null;
                 include_test?: boolean;
+                mine?: boolean;
             };
             header?: never;
             path?: never;
@@ -8230,6 +8252,7 @@ export interface operations {
                 query?: string | null;
                 review_status?: string | null;
                 task_type?: ("accuracy" | "performance" | "other") | null;
+                mine?: boolean;
             };
             header?: never;
             path?: never;

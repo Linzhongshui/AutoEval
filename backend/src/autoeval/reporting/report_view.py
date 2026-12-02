@@ -67,6 +67,8 @@ def report_data(
         if snapshot.canonical_body.get("schema_version") == "planned-run.v1"
         else "evaluation",
         "created_at": row.created_at.isoformat(),
+        "updated_at": (getattr(row, "reviewed_at", None) or row.created_at).isoformat(),
+        "created_by": getattr(run, "created_by", ""),
         "validity": row.validity,
         "evidence_status": evidence_status,
         "summary": row.summary,

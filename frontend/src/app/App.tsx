@@ -301,7 +301,7 @@ export function App() {
           {import.meta.env.DEV && <ManagementDrawer title="标准仓输入与版本"><StandardInputs /></ManagementDrawer>}
         </div>}
         {(page === "config" || (page.startsWith("config/") && !poolPage)) && (
-          <Configurations profiles={profiles} setProfiles={setProfiles} go={go} notify={setToast} />
+          <Configurations profiles={profiles} setProfiles={setProfiles} go={go} notify={setToast} viewer={user} />
         )}
         {evaluationPage && (
           <div className="stack evaluation-tasks">

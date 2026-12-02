@@ -115,6 +115,16 @@ def principal_from_user(user: PlatformUser) -> Principal:
     )
 
 
+def actor_label(principal: Principal) -> str:
+    """资源创建人/操作人记录格式：provider:login。"""
+    return f"{principal.provider}:{principal.login}"
+
+
+def owner_labels(principal: Principal) -> list[str]:
+    """判断“本人资源”时可接受的创建人标签；兼容仅记录 login 的历史数据。"""
+    return sorted({actor_label(principal), principal.login})
+
+
 async def require_user(request: Request) -> Principal:
     principal = await resolve_principal(request)
     if principal is None:

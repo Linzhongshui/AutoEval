@@ -75,7 +75,7 @@ def test_harbor_adaptor_receives_model_and_offline_env(
         ):
             path = Path(kwargs["config_file"])
             assert path.parent == tmp_path and path.stat().st_mode & 0o077 == 0
-            assert json.loads(path.read_text()) == inline and "config" not in kwargs
+            assert json.loads(path.read_text()) == inline and kwargs["config"] is None
             assert kwargs["runtime_constraints"] == params["agent_kwargs"]["runtime_constraints"]
             config_files.append(path)
         else:

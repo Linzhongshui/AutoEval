@@ -1105,7 +1105,7 @@ def execute(folder, spec):
                 and params.get("dataset_abbr") == "harbor_deepswe-v1.1"
                 and kwargs.get("config") is not None
             ):
-                inline = kwargs.pop("config")
+                inline = kwargs["config"]
                 if not isinstance(inline, dict) or kwargs.get("config_file") is not None:
                     raise ValueError("Expected one inline MiniSweAgent configuration mapping")
                 # MMEngine wraps inline mappings in ConfigDict, which Harbor's YAML
@@ -1115,7 +1115,8 @@ def execute(folder, spec):
                 ) as agent_config:
                     agent_config_path = Path(agent_config.name)
                     json.dump(inline, agent_config, ensure_ascii=False, allow_nan=False)
-                kwargs["config_file"] = str(agent_config_path)
+                # An absent key makes AISBench inject its default inline config.
+                kwargs.update(config=None, config_file=str(agent_config_path))
             harbor_contract = spec.get("harbor_dispatch_contract")
             if harbor_contract:
                 with (compatibility / "sitecustomize.py").open("a", encoding="utf-8") as stream:

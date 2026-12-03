@@ -7936,6 +7936,10 @@
             "type": "string",
             "title": "Created By"
           },
+          "created_by_name": {
+            "type": "string",
+            "title": "Created By Name"
+          },
           "created_at": {
             "type": "string",
             "title": "Created At"
@@ -8018,6 +8022,7 @@
           "kind",
           "content_hash",
           "created_by",
+          "created_by_name",
           "created_at",
           "updated_at",
           "source_url",
@@ -8324,6 +8329,10 @@
             "type": "string",
             "title": "Created By"
           },
+          "created_by_name": {
+            "type": "string",
+            "title": "Created By Name"
+          },
           "created_at": {
             "type": "string",
             "title": "Created At"
@@ -8340,6 +8349,7 @@
           "version",
           "content_hash",
           "created_by",
+          "created_by_name",
           "created_at",
           "updated_at"
         ],
@@ -11504,6 +11514,10 @@
             "type": "string",
             "title": "Created By"
           },
+          "created_by_name": {
+            "type": "string",
+            "title": "Created By Name"
+          },
           "validity": {
             "type": "string",
             "title": "Validity"
@@ -11629,6 +11643,7 @@
           "created_at",
           "updated_at",
           "created_by",
+          "created_by_name",
           "validity",
           "evidence_status",
           "summary",
@@ -12435,6 +12450,10 @@
             "type": "string",
             "title": "Created By"
           },
+          "created_by_name": {
+            "type": "string",
+            "title": "Created By Name"
+          },
           "report_id": {
             "anyOf": [
               {
@@ -12501,6 +12520,7 @@
           "created_at",
           "updated_at",
           "created_by",
+          "created_by_name",
           "report_id",
           "remote_model",
           "resource_kind",

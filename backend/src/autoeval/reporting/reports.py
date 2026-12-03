@@ -17,7 +17,12 @@ from autoeval.catalog.benchmarks import compare_baseline
 from autoeval.catalog.datasets import read_manifest
 from autoeval.catalog.models import BenchmarkBaseline
 from autoeval.evaluation.models import EvaluationReport
-from autoeval.identity.guards import Principal, owner_labels, require_admin, require_user
+from autoeval.identity.guards import (
+    Principal,
+    owner_condition,
+    require_admin,
+    require_user,
+)
 from autoeval.infrastructure.audit import record_audit
 from autoeval.infrastructure.models import EvaluationRun, RunSnapshot
 from autoeval.infrastructure.responses import Envelope, TotalPageEnvelope
@@ -41,6 +46,7 @@ class ReportView(BaseModel):
     created_at: str
     updated_at: str
     created_by: str
+    created_by_name: str
     validity: str
     evidence_status: str
     summary: dict
@@ -154,7 +160,7 @@ async def catalog(
                 catalog_query = catalog_query.where(EvaluationReport.review_status == review_status)
             if mine:
                 catalog_query = catalog_query.where(
-                    EvaluationRun.created_by.in_(owner_labels(principal))
+                    owner_condition(EvaluationRun.created_by, principal)
                 )
             if task_type:
                 catalog_query = catalog_query.where(

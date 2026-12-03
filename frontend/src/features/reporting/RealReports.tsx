@@ -1,5 +1,4 @@
 import { validityLabels } from "../../shared/status";
-import { ownerLabel } from "../../shared/format";
 import { ListPagination } from "../../shared/ui/ListPagination";
 import { useEffect, useRef, useState } from "react";
 import { Ellipsis, RefreshCw, Search } from "lucide-react";
@@ -77,7 +76,7 @@ function CatalogRow({ row, busy, open, review }: {
         </span>
         {row.reviewed_at && <small>{new Date(row.reviewed_at).toLocaleString("zh-CN")}</small>}
       </td>
-      <td>{ownerLabel(row.created_by)}</td>
+      <td>{row.created_by_name || "—"}</td>
       <td><time dateTime={row.created_at}>{new Date(row.created_at).toLocaleString("zh-CN")}</time></td>
       <td><time dateTime={row.updated_at}>{new Date(row.updated_at).toLocaleString("zh-CN")}</time></td>
       <td>

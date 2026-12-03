@@ -1,5 +1,5 @@
 import { TableWrap } from "../../shared/ui/TableWrap";
-import { formatScore, formatDuration, ownerLabel } from "../../shared/format";
+import { formatScore, formatDuration } from "../../shared/format";
 import { ExecutorFiles } from "./ExecutorFiles";
 import { MonitorSnapshots, RunProgress } from "./RunMonitor";
 import { SearchableSelect } from "../../shared/ui/SearchableSelect";
@@ -229,7 +229,7 @@ export function EvaluationRuns({ runId = "", initialTarget = "", allowSubmit = f
                   <td className="run-report-column">{row.report_id
                     ? <a className="run-report-action" aria-label={`查看任务 ${row.id.slice(0, 8)} 的报告`} href={`#report/${row.report_id}`}>查看报告</a>
                     : <span className="run-report-empty">未生成</span>}</td>
-                  <td>{ownerLabel(row.created_by)}</td>
+                  <td>{row.created_by_name || "—"}</td>
                   <td>{time(row.created_at)}</td>
                   <td>{time(row.updated_at)}</td>
                   <td><a className="link" href={runLink(row.id)}>查看</a>{" "}

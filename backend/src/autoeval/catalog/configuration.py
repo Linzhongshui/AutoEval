@@ -16,7 +16,13 @@ from autoeval.catalog.models import (
     TestConfigItem,
     TestConfigVersion,
 )
-from autoeval.identity.guards import Principal, actor_label, owner_labels, require_user
+from autoeval.identity.guards import (
+    Principal,
+    actor_label,
+    owner_condition,
+    owner_login,
+    require_user,
+)
 from autoeval.infrastructure.responses import Envelope, PageEnvelope
 
 
@@ -94,6 +100,7 @@ class ConfigListItem(BaseModel):
     kind: str
     content_hash: str
     created_by: str
+    created_by_name: str
     created_at: str
     updated_at: str
     source_url: str | None
@@ -111,6 +118,7 @@ class CreatedConfig(BaseModel):
     version: int
     content_hash: str
     created_by: str
+    created_by_name: str
     created_at: str
     updated_at: str
 
@@ -219,7 +227,7 @@ async def list_configs(
                     )
                     .where(TestConfigVersion.id == config_id if config_id else True)
                     .where(
-                        TestConfigVersion.created_by.in_(owner_labels(principal)) if mine else True
+                        owner_condition(TestConfigVersion.created_by, principal) if mine else True
                     )
                     .order_by(TestConfigVersion.created_at.desc(), TestConfigVersion.id.desc())
                     .offset(offset)
@@ -247,6 +255,7 @@ async def list_configs(
                     "kind": v.kind,
                     "content_hash": v.content_hash,
                     "created_by": v.created_by,
+                    "created_by_name": owner_login(v.created_by),
                     "created_at": _timestamp(v.created_at),
                     # 配置版本行不可变，更新时间等同创建时间。
                     "updated_at": _timestamp(v.created_at),
@@ -394,6 +403,7 @@ async def create_version(
                 "version": version.version,
                 "content_hash": digest,
                 "created_by": version.created_by,
+                "created_by_name": owner_login(version.created_by),
                 "created_at": _timestamp(version.created_at),
                 "updated_at": _timestamp(version.created_at),
             }

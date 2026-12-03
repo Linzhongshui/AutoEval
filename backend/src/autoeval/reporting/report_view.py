@@ -2,6 +2,7 @@
 
 from autoeval.catalog.benchmarks import compare_baseline
 from autoeval.catalog.dataset_identity import report_dataset
+from autoeval.identity.guards import owner_login
 
 ACCURACY_DATASETS = {"GPQA", "GPQA_Diamond", "gpqa-diamond", "DeepSWE", "AutomationBench", "MMMU-Pro"}
 
@@ -69,6 +70,7 @@ def report_data(
         "created_at": row.created_at.isoformat(),
         "updated_at": (getattr(row, "reviewed_at", None) or row.created_at).isoformat(),
         "created_by": getattr(run, "created_by", ""),
+        "created_by_name": owner_login(getattr(run, "created_by", "")),
         "validity": row.validity,
         "evidence_status": evidence_status,
         "summary": row.summary,

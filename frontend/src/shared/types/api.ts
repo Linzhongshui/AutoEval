@@ -2449,6 +2449,8 @@ export interface components {
             content_hash: string;
             /** Created By */
             created_by: string;
+            /** Created By Name */
+            created_by_name: string;
             /** Created At */
             created_at: string;
             /** Updated At */
@@ -2581,6 +2583,8 @@ export interface components {
             content_hash: string;
             /** Created By */
             created_by: string;
+            /** Created By Name */
+            created_by_name: string;
             /** Created At */
             created_at: string;
             /** Updated At */
@@ -3737,6 +3741,8 @@ export interface components {
             updated_at: string;
             /** Created By */
             created_by: string;
+            /** Created By Name */
+            created_by_name: string;
             /** Validity */
             validity: string;
             /** Evidence Status */
@@ -4084,6 +4090,8 @@ export interface components {
             updated_at: string;
             /** Created By */
             created_by: string;
+            /** Created By Name */
+            created_by_name: string;
             /** Report Id */
             report_id: string | null;
             /** Remote Model */

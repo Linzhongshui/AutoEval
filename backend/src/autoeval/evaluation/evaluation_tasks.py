@@ -22,7 +22,13 @@ from autoeval.evaluation.service import (
     planned_run_report,
 )
 from autoeval.evaluation.submission import submit_planned_run
-from autoeval.identity.guards import Principal, actor_label, owner_labels, require_user
+from autoeval.identity.guards import (
+    Principal,
+    actor_label,
+    owner_condition,
+    owner_login,
+    require_user,
+)
 from autoeval.infrastructure.models import EvaluationRun, RunEvent, RunSnapshot
 from autoeval.infrastructure.responses import (
     Accepted,
@@ -81,6 +87,7 @@ class TaskListItem(BaseModel):
     created_at: str
     updated_at: str
     created_by: str
+    created_by_name: str
     report_id: str | None
     remote_model: str | None
     resource_kind: str | None
@@ -309,7 +316,7 @@ async def list_tasks(
             )
         )
     if mine:
-        conditions.append(EvaluationRun.created_by.in_(owner_labels(principal)))
+        conditions.append(owner_condition(EvaluationRun.created_by, principal))
     updated_at = (
         select(func.max(RunEvent.created_at))
         .where(RunEvent.run_id == EvaluationRun.id)
@@ -364,6 +371,7 @@ async def list_tasks(
                         "created_at": r.created_at.isoformat(),
                         "updated_at": (updated or r.created_at).isoformat(),
                         "created_by": r.created_by,
+                        "created_by_name": owner_login(r.created_by),
                         "report_id": str(report_id) if report_id else None,
                         "remote_model": s.canonical_body.get("remote_model"),
                         "resource_kind": s.canonical_body.get("resource_kind"),

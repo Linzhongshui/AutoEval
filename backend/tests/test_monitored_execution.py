@@ -277,6 +277,61 @@ async def test_success_final_archival_and_terminal_replay_are_idempotent(harness
     assert gateway.calls.count("submit") == 1
 
 
+async def test_partial_failure_uses_native_summary_within_budget(harness, monkeypatch):
+    run, _ = await make_run(harness, budget=2, samples=2)
+
+    async def partial(*_args):
+        return {
+            "validity": "partial",
+            "attempt_count": 2,
+            "expected_cases": 2,
+            "observed_cases": 2,
+            "failed_cases": 1,
+            "missing_cases": 0,
+            "score_source": "ais_bench_results_json",
+        }
+
+    parsed = [
+        {"sample_id": "0", "attempt_no": 1, "status": "success", "score": 1},
+        {"sample_id": "1", "attempt_no": 1, "status": "failed", "score": None},
+    ]
+    monkeypatch.setattr(monitored_execution, "archive_output", partial)
+    monkeypatch.setattr(monitored_execution, "parse_output", lambda *_args: (parsed, {}))
+    original_init = FakeGateway.__init__
+
+    def partial_native(self, *args):
+        original_init(self, *args)
+        self.native = {
+            "tool": "ais_bench",
+            "subcommand": "llm_accuracy",
+            "score_source": "ais_bench_results_json",
+            "total_score": 0.5,
+            "summary": {
+                "datasets": [
+                    {
+                        "raw_accuracy": 50,
+                        "total_count": 2,
+                        "case_count": 2,
+                        "failed_count": 1,
+                    }
+                ]
+            },
+            "cases": [{"score": 1}, {"score": None}],
+        }
+
+    monkeypatch.setattr(FakeGateway, "__init__", partial_native)
+    result = await monitored_execution.execute_monitored_gpqa(str(run.id))
+    assert result["accuracy"] == 50
+    async with harness.sessions() as session:
+        report = await session.scalar(
+            select(EvaluationReport).where(EvaluationReport.run_id == run.id)
+        )
+        assert report.validity == "partial"
+        assert report.summary["scoring_status"] == "succeeded"
+        assert report.summary["metric_conversion"] == "verified_native_summary"
+        assert report.summary["budget_exceeded"] is False
+
+
 async def test_confirmed_cancellation_archives_without_scoring_or_report(harness, monkeypatch):
     run, binding = await make_run(harness, cancelled=True, intent=True, observed=True)
     FakeGateway.status_state = {"state": "cancelled"}

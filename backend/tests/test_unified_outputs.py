@@ -10,7 +10,12 @@ import pytest
 from sqlalchemy import func, select
 
 from autoeval.catalog.adaptor_bridge import invocation
-from autoeval.catalog.adaptor_versions import CURRENT_ADAPTOR, LEGACY_ADAPTOR, separate_runtime
+from autoeval.catalog.adaptor_versions import (
+    CURRENT_ADAPTOR,
+    DEEPSWE_ADAPTOR,
+    LEGACY_ADAPTOR,
+    separate_runtime,
+)
 from autoeval.catalog.standard_inputs import Bundle, CompileInput, compile_config, discover
 from autoeval.infrastructure.config import Settings
 from autoeval.infrastructure.db import create_database
@@ -56,7 +61,8 @@ def test_nine_standard_pairs_and_runtime_split():
     assert len(discover(original)) + len(discover(minimax)) == 9
     for entry in discover(minimax):
         result = compile_config(entry, CompileInput())
-        assert result["adaptor_revision"] == CURRENT_ADAPTOR
+        expected = DEEPSWE_ADAPTOR if entry["benchmark"] == "DeepSWE" else CURRENT_ADAPTOR
+        assert result["adaptor_revision"] == expected
         assert result["cli_flags"] == []
         assert "execution" not in result["config"]["params"]
         assert "container_name" in result["runtime_config"]

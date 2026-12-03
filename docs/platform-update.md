@@ -1,6 +1,6 @@
 # AutoEval 平台镜像与数据库升级
 
-适用于已有数据的 Linux AMD64 / ARM64 内网单机 Compose 部署。脚本为 [update-platform.sh](../deploy/intranet/update-platform.sh)，默认提交为 `8912940d0bfcef9b0913af73a0175ab2bfdc7981`，前端版本 **0.6.4**，业务库目标 **0044_compilation_display_name**。从之前发布的 `4ddc14d` 升级没有新增迁移；更早的环境由 Alembic 根据当前版本执行缺少的步骤。本次核对到的 OBS 发布记录对应旧提交，本指南从新提交构建离线包。
+适用于已有数据的 Linux AMD64 / ARM64 内网单机 Compose 部署。[升级脚本](../deploy/intranet/update-platform.sh)要求显式指定完整 Git 提交。前端、后端镜像和数据库迁移均从该提交构建。
 
 ## 一、构建平台包
 
@@ -8,11 +8,12 @@
 
 ```bash
 git fetch origin main
-export REL="/srv/releases/platform-8912940-$(uname -m)"
+export REV="$(git rev-parse origin/main)"  # 发布 PR 时改用已验收的完整提交 SHA
+export REL="/srv/releases/platform-${REV:0:12}-$(uname -m)"
 bash deploy/intranet/update-platform.sh build
 ```
 
-记录最后输出的 SHA256SUMS 摘要并通过可信通道传递。将整个 REL 和升级脚本传到平台机，保留当前发布目录。两种平台架构分别构建。复用缓存或从 OBS 中转时使用同一份完整校验清单。
+记录 REV、该提交 frontend/package.json 的版本及最后输出的 SHA256SUMS 摘要并通过可信通道传递。将整个 REL 和升级脚本传到平台机，保留当前发布目录。两种平台架构分别构建。复用缓存或从 OBS 中转时使用同一份完整校验清单。
 
 ## 二、现场预检
 
@@ -20,7 +21,8 @@ bash deploy/intranet/update-platform.sh build
 
 ```bash
 docker ps --format '{{.Names}} {{.Label "com.docker.compose.project"}} {{.Label "com.docker.compose.service"}}'
-export REL=/srv/releases/platform-8912940-x86_64
+export REV=替换为构建时记录的40位提交
+export REL="/srv/releases/platform-${REV:0:12}-$(uname -m)"
 export API_CONTAINER=autoeval-platform-api-1
 export SUMS_SHA256='替换为构建机记录的64位摘要'
 SCRIPT=/opt/autoeval/update-platform.sh
@@ -36,11 +38,11 @@ check 校验包、架构和提交，导入本地镜像，在新目录解包网�
 
 ```bash
 export DB_USER=autoeval DB_NAME=autoeval
-export BACKUP_DIR="/srv/backups/platform-8912940-$(date +%Y%m%d-%H%M%S)"
+export BACKUP_DIR="/srv/backups/platform-${REV:0:12}-$(date +%Y%m%d-%H%M%S)"
 bash "$SCRIPT" apply
 ```
 
-3. 将输出的 `platform.override.json` 作为最后一个 Compose 文件加入日常启动配置。保留 REL 内本次生成的 web 目录，网关持续挂载其中的 dist。用真实客户端登录并核对侧栏 **0.6.4**、API readiness、原 Temporal 命名空间中的 Worker 轮询、历史报告与证据对象。已有 Langfuse 的环境另验导入 Worker 和历史 Trace。记录结果后开放提交。
+3. 将输出的 `platform.override.json` 作为最后一个 Compose 文件加入日常启动配置。保留 REL 内本次生成的 web 目录，网关持续挂载其中的 dist。用真实客户端登录并核对侧栏版本与构建时记录的前端版本一致、API readiness、原 Temporal 命名空间中的 Worker 轮询、历史报告与证据对象。已有 Langfuse 的环境另验导入 Worker 和历史 Trace。记录结果后开放提交。
 
 ## 四、失败处理
 

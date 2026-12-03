@@ -88,6 +88,49 @@ def test_frozen_sample_count(snapshot, expected):
     assert planned_sample_count(snapshot) == expected
 
 
+@pytest.mark.parametrize("validity", ["partial", "complete"])
+async def test_initial_detail_projects_current_native_dataset_summary(validity):
+    from unittest.mock import AsyncMock
+
+    from autoeval.evaluation.evaluation_tasks import project_follow_up_detail
+
+    report = SimpleNamespace(
+        execution_round=1,
+        summary={
+            "dataset_results": [
+                {
+                    "dataset_key": "DeepSWE",
+                    "summary": {
+                        "accuracy": 69.03,
+                        "validity": validity,
+                        "observed_cases": 1,
+                        "expected_cases": 1,
+                    },
+                }
+            ]
+        },
+    )
+    session = SimpleNamespace(scalar=AsyncMock(side_effect=[None, report]))
+    data = {
+        "state": "failed",
+        "datasets": [
+            {
+                "task_id": "deep",
+                "dataset": "DeepSWE",
+                "state": "failed",
+                "summary": {"accuracy": None, "diagnostic": "keep failure detail"},
+            }
+        ],
+    }
+    tasks = [{"task_id": "deep", "dataset": "DeepSWE", "samples": [{"sample_id": "a"}]}]
+    await project_follow_up_detail(session, uuid.uuid4(), data, tasks)
+    summary = data["datasets"][0]["summary"]
+    assert summary["accuracy"] == 69.03
+    assert summary["diagnostic"] == "keep failure detail"
+    assert summary["progress"]["finish_count"] == 1
+    assert data["datasets"][0]["state"] == "failed"
+
+
 @pytest.mark.parametrize("observed,total", [(5, 5), (111, 113), (0, 5)])
 def test_terminal_progress_uses_archived_samples(observed, total):
     from autoeval.evaluation.sample_progress import with_terminal_progress

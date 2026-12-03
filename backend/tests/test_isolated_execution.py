@@ -73,6 +73,25 @@ def test_host_socket_only_selected_for_new_matching_deepswe_jobs(tmp_path):
         assert "host_docker_helper" not in execution_template(settings, node, old)
 
 
+@pytest.mark.parametrize("target", ["/benchmark/ais_bench", "/opt", "/opt/venvs/harbor/bin"])
+def test_deepswe_candidate_rejects_mounts_over_image_code(tmp_path, target):
+    import json
+
+    revision = "eb8e0522b50c33e4d6a7bb6e5482f0de7e2f562c"
+    node = str(uuid4())
+    host = {
+        "revision": revision, "image_id": "sha256:" + "a" * 64,
+        "host_docker_helper": "/opt/autoeval/socket-helper",
+        "readonly_mounts": [{"source": "/srv/old-checkout", "target": target}],
+    }
+    path = tmp_path / "nodes.json"
+    path.write_text(json.dumps({node: {"executors": {"deepswe_host_socket": host}}}))
+    settings = SimpleNamespace(planning_container_config=str(path))
+    task = {"dataset": "DeepSWE", "tool": {"revision": revision}, "compilation": {"config": {}}}
+    with pytest.raises(ValueError, match="shadows pinned runner code"):
+        execution_template(settings, node, task)
+
+
 def test_container_identity_must_match_owner_even_when_name_and_image_match():
     import json
 

@@ -2397,9 +2397,9 @@ export interface components {
             input_policy: string;
             /**
              * Adaptor Revision
-             * @default 955089ab32ef696c231d628f5ad0d9da28f430c4
+             * @description 省略时，DeepSWE 选用原生 Agent 镜像对应的适配器，其他基准沿用其默认适配器。
              */
-            adaptor_revision: string;
+            adaptor_revision?: string;
             /** Model Id */
             model_id?: string | null;
             /** Target Id */

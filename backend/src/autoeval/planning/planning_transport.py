@@ -1028,6 +1028,17 @@ def execution_template(settings, resource_id, task):
     if not re.fullmatch(r"sha256:[a-f0-9]{64}", image):
         raise ValueError("Invalid execution image")
     targets = [readonly_mount_paths(mount)[1] for mount in mounts]
+    if family == "harbor" and revision == "eb8e0522b50c33e4d6a7bb6e5482f0de7e2f562c":
+        protected = (
+            "/benchmark", "/opt/autoeval-adaptor", "/opt/autoeval-harbor-093778bf",
+            "/opt/venvs/harbor", "/opt/autoeval", "/opt/autoeval-r13/bin",
+            "/acceptance/runtime", "/usr/local/bin",
+        )
+        if any(
+            PurePosixPath(target).is_relative_to(root) or PurePosixPath(root).is_relative_to(target)
+            for target in targets for root in protected
+        ):
+            raise ValueError("Execution mount shadows pinned runner code")
     if len(set(targets)) != len(targets):
         raise ValueError("Duplicate execution mount target")
     template = {

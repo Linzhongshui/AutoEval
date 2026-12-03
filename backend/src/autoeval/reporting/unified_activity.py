@@ -7,7 +7,7 @@ import uuid
 from sqlalchemy import select
 from temporalio import activity
 
-from autoeval.catalog.adaptor_versions import CURRENT_ADAPTOR
+from autoeval.catalog.adaptor_versions import EXECUTION_ADAPTORS
 from autoeval.catalog.datasets import canonical_manifest
 from autoeval.infrastructure.config import get_settings
 from autoeval.infrastructure.db import create_database
@@ -32,7 +32,7 @@ async def collect_unified_output(run_id: str):
             ):
                 raise ValueError("Frozen snapshot missing or corrupted")
             contract = snapshot.canonical_body.get("unified_collection")
-            if not contract or contract.get("adaptor_revision") != CURRENT_ADAPTOR:
+            if not contract or contract.get("adaptor_revision") not in EXECUTION_ADAPTORS:
                 raise ValueError("Pinned unified collection contract is not configured")
             artifact = await session.scalar(
                 select(UnifiedArtifact).where(
@@ -54,6 +54,7 @@ async def collect_unified_output(run_id: str):
             raw,
             contract["expected_cases"],
             contract.get("default_dataset"),
+            adaptor_revision=contract["adaptor_revision"],
         )
     finally:
         await engine.dispose()

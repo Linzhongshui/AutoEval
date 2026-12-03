@@ -18,6 +18,7 @@ from pydantic import ValidationError
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
+from autoeval.catalog.adaptor_versions import CURRENT_ADAPTOR, DEEPSWE_ADAPTOR
 from autoeval.catalog.import_standard_inputs import read_directory
 from autoeval.catalog.standard_inputs import (
     ADAPTOR_REVISION,
@@ -27,6 +28,7 @@ from autoeval.catalog.standard_inputs import (
     digest,
     discover,
     merge,
+    repository_body,
     repository_bundle,
 )
 from autoeval.entrypoints.api import create_app
@@ -115,7 +117,19 @@ def test_compile_full_inputs_without_activating_execution(index):
     assert result["cli_flags"] == []
     assert "api_key" not in result["config"]["params"]
     assert result["runtime_config"]["execution"] == "docker"
-    assert result["adaptor_revision"] == "955089ab32ef696c231d628f5ad0d9da28f430c4"
+    if entry["benchmark"] == "DeepSWE":
+        assert result["adaptor_revision"] == DEEPSWE_ADAPTOR
+    else:
+        assert result["adaptor_revision"] == CURRENT_ADAPTOR
+
+
+def test_deepswe_preview_preserves_revision_when_submitted_as_json():
+    entry = next(e for e in discover(bundle()) if e["benchmark"] == "DeepSWE")
+    preview = repository_body(entry, CompileInput())
+    saved = compile_config(entry, CompileInput.model_validate(preview.model_dump(mode="json")))
+    assert saved["adaptor_revision"] == DEEPSWE_ADAPTOR
+    pinned = compile_config(entry, CompileInput(adaptor_revision=CURRENT_ADAPTOR))
+    assert pinned["adaptor_revision"] == CURRENT_ADAPTOR
 
 
 def test_compile_freezes_allowed_ssh_resources():
@@ -127,7 +141,9 @@ def test_compile_freezes_allowed_ssh_resources():
     assert "resource_ids" not in compiled["config"]["params"]
     assert compiled["sha256"] != compile_config(entry, CompileInput())["sha256"]
 
-    legacy_body = CompileInput(tool_root="/benchmark")
+    legacy_body = CompileInput(
+        tool_root="/benchmark", adaptor_revision=CURRENT_ADAPTOR
+    )
     legacy_hash = digest(
         {"entry": entry, "body": legacy_body.model_dump(mode="json", exclude={"resource_ids"})}
     )[:32]
@@ -281,7 +297,7 @@ def test_offline_bundle_rejects_symlink_and_preserves_bytes(tmp_path):
 def test_pinned_adaptor_prepare_all_six_without_execution(tmp_path, monkeypatch):
     root = Path(os.environ["AE_ADAPTOR_SOURCE"])
     pinned = subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD"], text=True).strip()
-    assert pinned in {ADAPTOR_REVISION, CompileInput().adaptor_revision}
+    assert pinned in {ADAPTOR_REVISION, CURRENT_ADAPTOR, DEEPSWE_ADAPTOR}
     sys.path.insert(0, str(root / "src"))
     try:
         from autoeval_adaptor.registry import get_adapter
@@ -301,9 +317,8 @@ def test_pinned_adaptor_prepare_all_six_without_execution(tmp_path, monkeypatch)
         monkeypatch.setattr(
             subprocess, "Popen", lambda *a, **k: pytest.fail("Must not launch a process")
         )
-        current = CompileInput().adaptor_revision
         entries = discover(bundle())
-        if pinned == current:
+        if pinned in {CURRENT_ADAPTOR, DEEPSWE_ADAPTOR}:
             entries += discover(alpha5_bundle())
         for entry in entries:
             params = compile_config(
